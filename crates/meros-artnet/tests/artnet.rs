@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Art-Net 4: Port-Addresses, `ArtDmx`/`ArtNzs`/`ArtSync`, the rate rule,
+//! `ArtPoll`/`ArtPollReply` with multi-port nodes, overlapping addresses and
+//! `ArtTrigger` — `docs/impl/18-network.md` §5.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::net::Ipv4Addr;
+
+use meros_artnet::dmx::{self, ArtDmx, DmxPacer};
+use meros_artnet::poll::{ArtPoll, ArtPollReply, Node, NodeTable, Port};
+use meros_artnet::trigger::{ArtTrigger, OEM_GENERAL, TriggerKey};
+use meros_artnet::{Packet, PacketError, PortAddress, classify};
+
+fn pa(net: u8, sub: u8, uni: u8) -> PortAddress {
+    PortAddress::from_parts(net, sub, uni).unwrap()
+}
+
+/// Both forms of the address, because paperwork uses both.
+#[test]
+fn port_addresses() {
+    let a = pa(1, 2, 3);
+    assert_eq!(a.get(), 291);
+    assert_eq!(
+        (a.net(), a.subnet(), a.universe(), a.sub_uni()),
+        (1, 2, 3, 0x23)
+    );
+    assert_eq!(a.to_string(), "1:2:3 (291)");
+    assert_eq!(PortAddress::new(291), Some(a));
+    assert_eq!(PortAddress::new(0x7FFF).unwrap().net(), 127);
+    assert_eq!(PortAddress::new(0x8000), None);
+    assert_eq!(PortAddress::from_parts(128, 0, 0), None);
+    assert_eq!(PortAddress::from_parts(0, 16, 0), None);
+    assert_eq!(PortAddress::from_parts(0, 0, 16), None);
+}
+
+/// `ArtDmx` at the specification's offsets; lengths even from 2 to 512;
+/// `ArtNzs` for other start codes; `ArtSync`.
+#[test]
+fn dmx_packets() {
+    let p = ArtDmx {
+        sequence: 7,
+        physical: 2,
+        port: pa(1, 2, 3),
+        start_code: 0,
+        slots: (0..=255).chain(0..=255).collect(),
+    };
+    let b = p.encode();
+    assert_eq!(b.len(), 18 + 512);
+    assert_eq!(&b[..8], b"Art-Net\0");
+    assert_eq!((b[8], b[9]), (0x00, 0x50), "opcode, low byte first");
+    assert_eq!((b[10], b[11]), (0, 14), "version, high byte first");
+    assert_eq!(
+        (b[12], b[13], b[14], b[15]),
+        (7, 2, 0x23, 1),
+        "sequence, physical, SubUni, Net"
+    );
+    assert_eq!((b[16], b[17]), (0x02, 0x00), "length, high byte first");
+    assert_eq!(ArtDmx::decode(&b).unwrap(), p);
+
+    let odd = ArtDmx {
+        slots: vec![9; 3],
+        ..p.clone()
+    };
+    assert_eq!(
+        ArtDmx::decode(&odd.encode()).unwrap().slots,
+        vec![9, 9, 9, 0],
+        "even"
+    );
+    let one = ArtDmx {
+        slots: vec![5],
+        ..p.clone()
+    };
+    assert_eq!(
+        ArtDmx::decode(&one.encode()).unwrap().slots,
+        vec![5, 0],
+        "at least 2"
+    );
+    let big = ArtDmx {
+        slots: vec![1; 600],
+        ..p.clone()
+    };
+    assert_eq!(big.encode().len(), 18 + 512);
+
+    let nzs = ArtDmx {
+        start_code: 0x17,
+        slots: vec![b'h', b'i', b'!'],
+        physical: 0,
+        ..p.clone()
+    };
+    let b = nzs.encode();
+    assert_eq!(
+        (b[9], b[13], b[17]),
+        (0x51, 0x17, 3),
+        "ArtNzs, start code, odd length allowed"
+    );
+    assert_eq!(ArtDmx::decode(&b).unwrap(), nzs);
+    let empty = ArtDmx {
+        slots: Vec::new(),
+        ..nzs.clone()
+    };
+    assert_eq!(
+        ArtDmx::decode(&empty.encode()).unwrap().slots,
+        vec![0],
+        "at least 1"
+    );
+    // A Net byte with its unused top bit set is still that Net.
+    let mut high = p.encode();
+    high[15] |= 0x80;
+    assert_eq!(ArtDmx::decode(&high).unwrap().port, pa(1, 2, 3));
+
+    let mut bad = p.encode();
+    bad[17] = 3; // odd ArtDmx length
+    bad[16] = 0;
+    assert_eq!(ArtDmx::decode(&bad), Err(PacketError::Invalid));
+    let mut short = p.encode();
+    short.truncate(100);
+    assert_eq!(ArtDmx::decode(&short), Err(PacketError::Invalid));
+    let mut old = p.encode();
+    old[11] = 13;
+    assert_eq!(ArtDmx::decode(&old), Err(PacketError::OldVersion(13)));
+
+    let sync = dmx::art_sync();
+    assert_eq!(sync.len(), 14);
+    assert!(dmx::is_sync(&sync));
+    assert!(!dmx::is_sync(&p.encode()));
+    assert!(!dmx::is_sync(&sync[..12]), "cut short");
+    assert_eq!(classify(&sync), Ok(Packet::Sync));
+}
+
+/// Changed data goes at once; unchanged no faster than 44 Hz, and at least
+/// every keep-alive.
+#[test]
+fn the_rate_rule() {
+    let mut pacer = DmxPacer::default();
+    let a = [1_u8; 8];
+    let b = [2_u8; 8];
+    assert!(pacer.should_send(0.0, &a));
+    assert!(!pacer.should_send(0.1, &a));
+    assert!(pacer.should_send(0.11, &b), "a change goes at once");
+    assert!(!pacer.should_send(1.0, &b));
+    assert!(pacer.should_send(1.12, &b), "keep-alive");
+    let mut eager = DmxPacer::with_keepalive(0.001);
+    assert!(eager.should_send(0.0, &a));
+    assert!(!eager.should_send(0.01, &a), "never above 44 Hz unchanged");
+    assert!(eager.should_send(0.03, &a));
+}
+
+fn node(ports: &[Port]) -> Node {
+    Node {
+        ip: Ipv4Addr::new(2, 0, 0, 10),
+        mac: [1, 2, 3, 4, 5, 6],
+        short_name: "Gateway".into(),
+        long_name: "Four-port gateway".into(),
+        report: "#0001 [0000] ok".into(),
+        version: 0x0102,
+        esta: 0x7FF0,
+        oem: 0x1234,
+        ports: ports.to_vec(),
+    }
+}
+
+/// Polls in both forms; replies at the Art-Net 4 offsets, one per logical
+/// port with `BindIndex` from 1.
+#[test]
+fn poll_and_reply() {
+    let all = ArtPoll {
+        flags: 0b10,
+        diag_priority: 0x10,
+        targets: None,
+    };
+    assert_eq!(ArtPoll::decode(&all.encode()).unwrap(), all);
+    let targeted = ArtPoll {
+        targets: Some((pa(0, 0, 0), pa(0, 0, 3))),
+        ..all
+    };
+    let b = targeted.encode();
+    assert_eq!(b.len(), 22);
+    assert_eq!(ArtPoll::decode(&b).unwrap(), targeted);
+    assert_eq!(
+        ArtPoll::decode(&all.encode()[..14]).unwrap(),
+        all,
+        "an older, 14-byte poll"
+    );
+    assert_eq!(
+        ArtPoll::decode(&b[..14]),
+        Err(PacketError::Invalid),
+        "targeted, but cut short"
+    );
+
+    let ports = [
+        Port {
+            address: pa(0, 1, 0),
+            output: true,
+        },
+        Port {
+            address: pa(0, 1, 1),
+            output: true,
+        },
+        Port {
+            address: pa(0, 1, 2),
+            output: false,
+        },
+    ];
+    let n = node(&ports);
+    let replies = n.poll_replies();
+    assert_eq!(
+        replies.iter().map(|r| r.bind_index).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    let b = replies[1].encode();
+    assert_eq!(b.len(), 239);
+    assert_eq!((b[8], b[9]), (0x00, 0x21));
+    assert_eq!(&b[10..14], &[2, 0, 0, 10], "IP");
+    assert_eq!((b[14], b[15]), (0x36, 0x19), "port 6454, low byte first");
+    assert_eq!((b[16], b[17]), (1, 2), "version");
+    assert_eq!((b[18], b[19]), (0, 1), "net and sub-net switches");
+    assert_eq!((b[20], b[21]), (0x12, 0x34), "OEM, high byte first");
+    assert_eq!((b[24], b[25]), (0xF0, 0x7F), "ESTA, low byte first");
+    assert_eq!(&b[26..33], b"Gateway");
+    assert_eq!((b[172], b[173], b[174]), (0, 1, 0x80), "one port, output");
+    assert_eq!(b[190], 1, "SwOut: universe 1");
+    assert_eq!(&b[201..207], &[1, 2, 3, 4, 5, 6], "MAC");
+    assert_eq!(&b[207..211], &[2, 0, 0, 10], "BindIp");
+    assert_eq!(b[211], 2, "BindIndex");
+    assert_eq!(ArtPollReply::decode(&b).unwrap(), replies[1]);
+    let input = ArtPollReply::decode(&replies[2].encode()).unwrap();
+    assert_eq!(
+        (input.port.output, input.port.address),
+        (false, pa(0, 1, 2))
+    );
+    // An older, shorter reply is still a node.
+    let old = ArtPollReply::decode(&b[..207]).unwrap();
+    assert_eq!(
+        (old.bind_ip, old.bind_index),
+        (Ipv4Addr::new(2, 0, 0, 10), 0)
+    );
+    assert_eq!(ArtPollReply::decode(&b[..100]), Err(PacketError::Invalid));
+    assert_eq!(
+        ArtPollReply::decode(&b[..195]),
+        Err(PacketError::Invalid),
+        "shorter than any version"
+    );
+    // Names fill their field with room for the terminator.
+    let long = ArtPollReply {
+        short_name: "A very long short name".into(),
+        ..replies[0].clone()
+    };
+    assert_eq!(
+        ArtPollReply::decode(&long.encode()).unwrap().short_name,
+        "A very long short"
+    );
+
+    assert!(n.answers(&all));
+    assert!(!n.answers(&targeted), "ports 0:1:x are not in 0:0:0–3");
+    let ours = ArtPoll {
+        targets: Some((pa(0, 1, 2), pa(0, 1, 9))),
+        ..all
+    };
+    assert!(n.answers(&ours));
+    let elsewhere = ArtPoll {
+        targets: Some((pa(1, 0, 0), pa(1, 0, 3))),
+        ..all
+    };
+    assert!(!n.answers(&elsewhere));
+}
+
+/// Two nodes claiming one output Port-Address: both listed, the conflict
+/// reported, no guess.
+#[test]
+fn overlapping_port_addresses_are_reported() {
+    let out = |a| Port {
+        address: a,
+        output: true,
+    };
+    let mut table = NodeTable::default();
+    let mut a = node(&[out(pa(0, 0, 1)), out(pa(0, 0, 2))]);
+    let mut b = node(&[
+        out(pa(0, 0, 2)),
+        Port {
+            address: pa(0, 0, 1),
+            output: false,
+        },
+    ]);
+    b.ip = Ipv4Addr::new(2, 0, 0, 11);
+    for r in a.poll_replies().into_iter().chain(b.poll_replies()) {
+        table.heard(r);
+    }
+    assert_eq!(table.ports().count(), 4);
+    let conflicts = table.conflicts();
+    assert_eq!(
+        conflicts.len(),
+        1,
+        "an input on the same address is not a conflict"
+    );
+    assert_eq!(
+        conflicts[&pa(0, 0, 2)].iter().copied().collect::<Vec<_>>(),
+        vec![Ipv4Addr::new(2, 0, 0, 10), Ipv4Addr::new(2, 0, 0, 11)]
+    );
+    // A node repatching replaces its own entry.
+    a.ports = vec![out(pa(0, 0, 1)), out(pa(0, 0, 3))];
+    for r in a.poll_replies() {
+        table.heard(r);
+    }
+    assert!(table.conflicts().is_empty());
+}
+
+/// `ArtTrigger`, and classification of everything.
+#[test]
+fn triggers_and_classification() {
+    let t = ArtTrigger {
+        oem: OEM_GENERAL,
+        key: 1,
+        sub_key: 12,
+        data: vec![7; 3],
+    };
+    let b = t.encode();
+    assert_eq!(b.len(), 530);
+    assert_eq!(
+        (b[9], b[14], b[15], b[16], b[17]),
+        (0x99, 0xFF, 0xFF, 1, 12)
+    );
+    let back = ArtTrigger::decode(&b).unwrap();
+    assert_eq!(
+        (back.meaning(), back.sub_key, &back.data[..3]),
+        (TriggerKey::Macro, 12, &[7, 7, 7][..])
+    );
+    for (key, meaning) in [
+        (0, TriggerKey::Ascii),
+        (2, TriggerKey::Soft),
+        (3, TriggerKey::Show),
+        (9, TriggerKey::Other(9)),
+    ] {
+        assert_eq!(ArtTrigger { key, ..t.clone() }.meaning(), meaning);
+    }
+    for key in [1, 3] {
+        assert_eq!(
+            ArtTrigger {
+                oem: 0x1234,
+                key,
+                ..t.clone()
+            }
+            .meaning(),
+            TriggerKey::Other(key),
+            "one manufacturer's keys mean what it says"
+        );
+    }
+
+    assert!(matches!(classify(&b), Ok(Packet::Trigger(_))));
+    let d = ArtDmx {
+        sequence: 0,
+        physical: 0,
+        port: pa(0, 0, 0),
+        start_code: 0,
+        slots: vec![0; 2],
+    };
+    assert!(matches!(classify(&d.encode()), Ok(Packet::Dmx(_))));
+    let poll = ArtPoll {
+        flags: 0,
+        diag_priority: 0,
+        targets: None,
+    };
+    assert!(matches!(classify(&poll.encode()), Ok(Packet::Poll(_))));
+    let reply = node(&[]).poll_replies();
+    assert!(reply.is_empty(), "a node with no ports says nothing");
+    let reply = node(&[Port {
+        address: pa(0, 0, 0),
+        output: true,
+    }])
+    .poll_replies();
+    assert!(matches!(
+        classify(&reply[0].encode()),
+        Ok(Packet::PollReply(_))
+    ));
+    let mut other = poll.encode();
+    other[9] = 0x42;
+    assert_eq!(classify(&other), Ok(Packet::Other(0x4200)));
+    assert_eq!(classify(b"sACN? no"), Err(PacketError::NotArtNet));
+}

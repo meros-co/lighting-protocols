@@ -1,12 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //! **Art-Net 4** packets (Artistic Licence).
 //!
-//! Apache-2.0 and standalone — no dependencies beyond `std`. So far this is the
-//! `ArtTimeCode` packet; the rest of the protocol (`ArtPoll`, `ArtDmx`, `ArtSync`,
-//! `ArtNzs`, `ArtRdm` and multi-port nodes) follows.
+//! Apache-2.0 and standalone — no dependencies beyond `std`.
+//!
+//! * [`address`] — 15-bit Port-Addresses: net, sub-net, universe.
+//! * [`dmx`] — `ArtDmx`, `ArtNzs` for other start codes, `ArtSync`, and the
+//!   specification's rate rule.
+//! * [`poll`] — `ArtPoll`, `ArtPollReply` one per logical port with
+//!   `BindIndex`, and the node table that reports overlapping Port-Addresses.
+//! * [`trigger`] — `ArtTrigger`.
+//! * [`ArtTimeCode`] — timecode.
+//! * [`classify`] — which packet a datagram is.
+//!
+//! `ArtRdm` and `ArtTodRequest` belong with RDM (19).
 //!
 //! Every Art-Net packet starts with the eight-byte ID `Art-Net\0` and a
 //! little-endian opcode; most then carry the protocol version, big-endian.
+
+pub mod address;
+pub mod dmx;
+pub mod poll;
+pub mod trigger;
+mod wire;
+
+pub use address::PortAddress;
 
 /// The packet ID every Art-Net packet starts with.
 pub const ID: [u8; 8] = *b"Art-Net\0";
@@ -179,6 +196,42 @@ impl ArtTimeCode {
             kind,
         })
     }
+}
+
+/// What an Art-Net datagram is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Packet {
+    /// `ArtDmx` or `ArtNzs`.
+    Dmx(dmx::ArtDmx),
+    /// `ArtSync`.
+    Sync,
+    /// `ArtPoll`.
+    Poll(poll::ArtPoll),
+    /// `ArtPollReply`.
+    PollReply(Box<poll::ArtPollReply>),
+    /// `ArtTimeCode`.
+    TimeCode(ArtTimeCode),
+    /// `ArtTrigger`.
+    Trigger(trigger::ArtTrigger),
+    /// Art-Net, with an opcode this crate does not decode.
+    Other(u16),
+}
+
+/// Classify and decode a datagram.
+///
+/// # Errors
+/// [`PacketError::NotArtNet`] for other traffic; otherwise what was wrong with
+/// the Art-Net packet.
+pub fn classify(b: &[u8]) -> Result<Packet, PacketError> {
+    Ok(match wire::opcode(b)? {
+        dmx::OP_DMX | dmx::OP_NZS => Packet::Dmx(dmx::ArtDmx::decode(b)?),
+        dmx::OP_SYNC if dmx::is_sync(b) => Packet::Sync,
+        poll::OP_POLL => Packet::Poll(poll::ArtPoll::decode(b)?),
+        poll::OP_POLL_REPLY => Packet::PollReply(Box::new(poll::ArtPollReply::decode(b)?)),
+        OP_TIME_CODE => Packet::TimeCode(ArtTimeCode::decode(b)?),
+        trigger::OP_TRIGGER => Packet::Trigger(trigger::ArtTrigger::decode(b)?),
+        op => Packet::Other(op),
+    })
 }
 
 #[cfg(test)]
