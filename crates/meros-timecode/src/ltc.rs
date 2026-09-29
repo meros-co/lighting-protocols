@@ -249,6 +249,23 @@ pub struct Decoded {
     pub period: Option<f64>,
 }
 
+impl Decoded {
+    /// The time **now**, at a rate the receiver knows: a frame is decoded as
+    /// its last bit arrives, which is when the next frame starts — one frame
+    /// on in the direction of travel. Reporting the decoded label instead puts
+    /// everything that follows a frame late.
+    ///
+    /// # Errors
+    /// As [`Timecode::new`].
+    pub fn now(&self, rate: FrameRate) -> Result<Timecode, crate::TimecodeError> {
+        let tc = self.frame.timecode(rate)?;
+        Ok(match self.direction {
+            Direction::Forward => tc.add_frames(1),
+            Direction::Reverse => tc.add_frames(-1),
+        })
+    }
+}
+
 /// Why a stretch of input produced nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DecodeHealth {
@@ -596,6 +613,58 @@ mod tests {
             tcs[offset..offset + decoded.len()],
             "across minute 10"
         );
+    }
+
+    /// A decoded frame reports the time now: one frame on, in the direction
+    /// of travel.
+    #[test]
+    fn now_is_one_frame_on() {
+        let rate = FrameRate::F25;
+        let tcs = frames(Timecode::new(1, 0, 0, 0, rate).unwrap(), 8);
+        let got = LtcDecoder::new(SR).feed(&encode(rate, &tcs, SR));
+        let d = got.first().unwrap();
+        assert_eq!(
+            d.now(rate).unwrap(),
+            d.frame.timecode(rate).unwrap().add_frames(1)
+        );
+        let mut audio = encode(rate, &tcs, SR);
+        audio.reverse();
+        let back = LtcDecoder::new(SR).feed(&audio);
+        let d = back.first().unwrap();
+        assert_eq!(
+            d.now(rate).unwrap(),
+            d.frame.timecode(rate).unwrap().add_frames(-1)
+        );
+    }
+
+    /// Decoding picks up wherever the audio starts, mid-bit included: a
+    /// dangling half-bit is dropped at the next zero.
+    #[test]
+    fn decoding_locks_from_any_starting_point() {
+        let rate = FrameRate::F25;
+        let tcs = frames(Timecode::new(1, 0, 0, 0, rate).unwrap(), 12);
+        let audio = encode(rate, &tcs, SR);
+        for offset in [1, 7, 13, 29, 101, 997, 1234, 1901] {
+            let got = LtcDecoder::new(SR).feed(&audio[offset..]);
+            // Of twelve frames, at most three are lost: the one it lands in, the
+            // one it locks on in, and the last, whose final edge never comes.
+            assert!(got.len() >= 9, "from sample {offset}: {} frames", got.len());
+        }
+    }
+
+    /// Every frame toggles the level an even number of times, so the level
+    /// after a frame is the level before it — even at a sample rate so low a
+    /// bit's middle falls between samples.
+    #[test]
+    fn frames_keep_the_polarity() {
+        let rate = FrameRate::F25;
+        let mut enc = LtcEncoder::new(3_000.0, 0.5);
+        let mut out = Vec::new();
+        for i in 0..20 {
+            let before = enc.level;
+            enc.frame(LtcFrame::of(Timecode::from_frames(i, rate)), rate, &mut out);
+            assert_eq!(enc.level, before, "frame {i}");
+        }
     }
 
     /// Silence is "no signal"; noise is "signal present but undecodable".

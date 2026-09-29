@@ -326,6 +326,9 @@ mod tests {
     /// Integer-ratio pairs convert exactly; others to the nearest frame.
     #[test]
     fn conversion_between_rates() {
+        // One frame at 25 fps is 0.96 of a frame at 24: the nearest is 1.
+        let one = Timecode::new(0, 0, 0, 1, FrameRate::F25).unwrap();
+        assert_eq!(one.convert(FrameRate::F24).frames(), 1);
         let t = Timecode::new(0, 10, 0, 0, FrameRate::F25).unwrap();
         assert_eq!(
             t.convert(FrameRate::F24),
