@@ -190,19 +190,20 @@ impl DataPacket {
     /// [`SacnError::Malformed`] with the field that failed, so a packet capture
     /// can be reasoned about rather than merely rejected.
     pub fn decode(b: &[u8]) -> Result<Self> {
+        // The ACN identifier is checked **first** — before even the length: it
+        // is the discriminator, and it separates "this datagram is not E1.31 at
+        // all" from "this is E1.31 and something in it is wrong". On a shared
+        // network the first case is ordinary traffic and the second is a bug
+        // worth chasing, and a receiver that conflates them logs noise instead
+        // of faults.
+        if b.get(4..16) != Some(&ACN_PID[..]) {
+            return Err(SacnError::NotE131);
+        }
         if b.len() < DATA_HEADER_LEN {
             return Err(SacnError::Malformed {
                 what: "packet",
                 why: format!("{} bytes, need at least {DATA_HEADER_LEN}", b.len()),
             });
-        }
-        // The ACN identifier is checked **first**: it is the discriminator, and
-        // it separates "this datagram is not E1.31 at all" from "this is E1.31
-        // and something in it is wrong". On a shared network the first case is
-        // ordinary traffic and the second is a bug worth chasing, and a receiver
-        // that conflates them logs noise instead of faults.
-        if b.get(4..16) != Some(&ACN_PID[..]) {
-            return Err(SacnError::NotE131);
         }
         if be16(b, 0)? != 0x0010 {
             return Err(SacnError::Malformed {
@@ -518,11 +519,14 @@ mod tests {
             Err(SacnError::NotE131)
         ));
         assert!(
-            matches!(
-                DataPacket::decode(&[0u8; 10]),
-                Err(SacnError::Malformed { .. })
-            ),
-            "too short to be anything"
+            matches!(DataPacket::decode(&[0u8; 10]), Err(SacnError::NotE131)),
+            "too short even for the identifier: ordinary traffic"
+        );
+        let mut cut = DataPacket::new(cid(), "x", 1, vec![0; 16]).encode();
+        cut.truncate(60);
+        assert!(
+            matches!(DataPacket::decode(&cut), Err(SacnError::Malformed { .. })),
+            "the identifier, then too short: a fault"
         );
 
         // A packet that *is* E1.31 but is wrong reports the field, not a blanket
