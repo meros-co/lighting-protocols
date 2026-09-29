@@ -20,12 +20,16 @@
 //! Each is a one-line mistake that produces a system which works on the bench
 //! and fails in a venue, usually against one manufacturer's receiver.
 
+pub mod discovery;
 pub mod error;
 pub mod packet;
+pub mod receiver;
 pub mod source;
 
+pub use discovery::DiscoveryPacket;
 pub use error::{Result, SacnError};
 pub use packet::{Cid, DataPacket, SyncPacket, sequence_accepted};
+pub use receiver::{Received, Receiver, SourceInfo};
 pub use source::{Source, multicast_address};
 
 /// Lowest legal universe.

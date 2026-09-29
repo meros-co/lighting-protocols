@@ -261,7 +261,7 @@ impl DataPacket {
 }
 
 /// A synchronization packet (§4).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyncPacket {
     /// Sender identity.
     pub cid: Cid,
@@ -359,7 +359,7 @@ pub fn sequence_accepted(incoming: u8, last: u8) -> bool {
 // ---------------------------------------------------------------------------
 
 /// The ACN flags-and-length field: `0x7` in the top nibble, then a 12-bit length.
-fn pdu_flags(length: usize) -> [u8; 2] {
+pub(crate) fn pdu_flags(length: usize) -> [u8; 2] {
     let l = u16::try_from(length).unwrap_or(0) & 0x0FFF;
     (0x7000 | l).to_be_bytes()
 }
@@ -368,7 +368,7 @@ fn pdu_flags(length: usize) -> [u8; 2] {
 ///
 /// Truncating mid-character would emit invalid UTF-8, which some receivers
 /// display as replacement characters and others reject outright.
-fn fixed_name(name: &str) -> [u8; 64] {
+pub(crate) fn fixed_name(name: &str) -> [u8; 64] {
     let mut out = [0u8; 64];
     let mut end = name.len().min(63);
     while end > 0 && !name.is_char_boundary(end) {
@@ -382,7 +382,7 @@ fn fixed_name(name: &str) -> [u8; 64] {
     out
 }
 
-fn be16(b: &[u8], at: usize) -> Result<u16> {
+pub(crate) fn be16(b: &[u8], at: usize) -> Result<u16> {
     let s = b.get(at..at + 2).ok_or(SacnError::Truncated)?;
     Ok(u16::from_be_bytes([
         *s.first().ok_or(SacnError::Truncated)?,
@@ -390,7 +390,7 @@ fn be16(b: &[u8], at: usize) -> Result<u16> {
     ]))
 }
 
-fn be32(b: &[u8], at: usize) -> Result<u32> {
+pub(crate) fn be32(b: &[u8], at: usize) -> Result<u32> {
     let s = b.get(at..at + 4).ok_or(SacnError::Truncated)?;
     let mut v = [0u8; 4];
     v.copy_from_slice(s);
