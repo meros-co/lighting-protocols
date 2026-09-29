@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+//! **SMPTE timecode, LTC, MIDI Time Code and MIDI clock.**
+//!
+//! Apache-2.0 and standalone — no dependencies beyond `std`. Timecode is how
+//! lighting, sound and video agree on time, and the two classic failures are
+//! both arithmetic: drop-frame conversions that are off at minute ten, and LTC
+//! decoders that lose lock at anything but exactly nominal speed. This crate
+//! aims to get both right, once, for anyone.
+//!
+//! * [`Timecode`] — frame-exact, never a float; all five SMPTE rates,
+//!   including 29.97 drop-frame.
+//! * [`ltc`] — linear timecode: biphase-mark encode to samples, decode from
+//!   samples with direction and speed, and polarity checking.
+//! * [`mtc`] — MIDI Time Code quarter-frame and full-frame messages.
+//! * [`clock`] — MIDI beat clock: tempo, start/stop/continue, song position.
+//!
+//! What a show *does* with timecode — firing events, reconciling on a seek,
+//! free-wheeling through a dropout — is not here. This crate is types and
+//! wire formats.
+
+pub mod clock;
+pub mod ltc;
+pub mod mtc;
+mod timecode;
+
+pub use timecode::{FrameRate, Timecode, TimecodeError};

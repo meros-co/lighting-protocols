@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+//! **Art-Net 4** packets (Artistic Licence).
+//!
+//! Apache-2.0 and standalone — no dependencies beyond `std`. So far this is the
+//! `ArtTimeCode` packet; the rest of the protocol (`ArtPoll`, `ArtDmx`, `ArtSync`,
+//! `ArtNzs`, `ArtRdm` and multi-port nodes) follows.
+//!
+//! Every Art-Net packet starts with the eight-byte ID `Art-Net\0` and a
+//! little-endian opcode; most then carry the protocol version, big-endian.
+
+/// The packet ID every Art-Net packet starts with.
+pub const ID: [u8; 8] = *b"Art-Net\0";
+
+/// The protocol version this crate speaks.
+pub const PROTOCOL_VERSION: u16 = 14;
+
+/// The `ArtTimeCode` opcode.
+pub const OP_TIME_CODE: u16 = 0x9700;
+
+/// The timecode kind `ArtTimeCode` carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimecodeKind {
+    /// Film, 24 fps.
+    Film,
+    /// EBU, 25 fps.
+    Ebu,
+    /// DF, 29.97 fps drop-frame.
+    DropFrame,
+    /// SMPTE, 30 fps.
+    Smpte,
+}
+
+impl TimecodeKind {
+    fn code(self) -> u8 {
+        match self {
+            Self::Film => 0,
+            Self::Ebu => 1,
+            Self::DropFrame => 2,
+            Self::Smpte => 3,
+        }
+    }
+
+    fn of(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::Film,
+            1 => Self::Ebu,
+            2 => Self::DropFrame,
+            3 => Self::Smpte,
+            _ => return None,
+        })
+    }
+
+    /// Frames per labelled second.
+    #[must_use]
+    pub fn nominal(self) -> u8 {
+        match self {
+            Self::Film => 24,
+            Self::Ebu => 25,
+            Self::DropFrame | Self::Smpte => 30,
+        }
+    }
+}
+
+/// An `ArtTimeCode` packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArtTimeCode {
+    /// Which timecode stream, for senders that carry several (Art-Net 4). `0`
+    /// is the master.
+    pub stream: u8,
+    /// Frames.
+    pub frames: u8,
+    /// Seconds.
+    pub seconds: u8,
+    /// Minutes.
+    pub minutes: u8,
+    /// Hours.
+    pub hours: u8,
+    /// The rate.
+    pub kind: TimecodeKind,
+}
+
+/// Why a packet was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacketError {
+    /// Not an Art-Net packet, or too short.
+    NotArtNet,
+    /// Art-Net, but a different opcode.
+    OtherOpcode(u16),
+    /// A protocol version older than 14.
+    OldVersion(u16),
+    /// A field out of range.
+    Invalid,
+}
+
+impl ArtTimeCode {
+    /// The packet's length on the wire.
+    pub const LEN: usize = 19;
+
+    /// Encode.
+    #[must_use]
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let [op_lo, op_hi] = OP_TIME_CODE.to_le_bytes();
+        let [ver_hi, ver_lo] = PROTOCOL_VERSION.to_be_bytes();
+        let [i0, i1, i2, i3, i4, i5, i6, i7] = ID;
+        [
+            i0,
+            i1,
+            i2,
+            i3,
+            i4,
+            i5,
+            i6,
+            i7,
+            op_lo,
+            op_hi,
+            ver_hi,
+            ver_lo,
+            0,
+            self.stream,
+            self.frames,
+            self.seconds,
+            self.minutes,
+            self.hours,
+            self.kind.code(),
+        ]
+    }
+
+    /// Decode, checking the ID, opcode, version and field ranges.
+    ///
+    /// # Errors
+    /// [`PacketError`] saying what was wrong.
+    pub fn decode(packet: &[u8]) -> Result<Self, PacketError> {
+        let [
+            i0,
+            i1,
+            i2,
+            i3,
+            i4,
+            i5,
+            i6,
+            i7,
+            op_lo,
+            op_hi,
+            ver_hi,
+            ver_lo,
+            _,
+            stream,
+            frames,
+            seconds,
+            minutes,
+            hours,
+            kind,
+            ..,
+        ] = packet
+        else {
+            return Err(PacketError::NotArtNet);
+        };
+        if [*i0, *i1, *i2, *i3, *i4, *i5, *i6, *i7] != ID {
+            return Err(PacketError::NotArtNet);
+        }
+        let op = u16::from_le_bytes([*op_lo, *op_hi]);
+        if op != OP_TIME_CODE {
+            return Err(PacketError::OtherOpcode(op));
+        }
+        let version = u16::from_be_bytes([*ver_hi, *ver_lo]);
+        if version < PROTOCOL_VERSION {
+            return Err(PacketError::OldVersion(version));
+        }
+        let kind = TimecodeKind::of(*kind).ok_or(PacketError::Invalid)?;
+        if *frames >= kind.nominal() || *seconds > 59 || *minutes > 59 || *hours > 23 {
+            return Err(PacketError::Invalid);
+        }
+        Ok(Self {
+            stream: *stream,
+            frames: *frames,
+            seconds: *seconds,
+            minutes: *minutes,
+            hours: *hours,
+            kind,
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn tc() -> ArtTimeCode {
+        ArtTimeCode {
+            stream: 0,
+            frames: 24,
+            seconds: 59,
+            minutes: 9,
+            hours: 13,
+            kind: TimecodeKind::Ebu,
+        }
+    }
+
+    #[test]
+    fn time_code_round_trips() {
+        let bytes = tc().encode();
+        assert_eq!(&bytes[..8], b"Art-Net\0");
+        assert_eq!((bytes[8], bytes[9]), (0x00, 0x97), "opcode little-endian");
+        assert_eq!((bytes[10], bytes[11]), (0, 14), "version big-endian");
+        assert_eq!(ArtTimeCode::decode(&bytes), Ok(tc()));
+    }
+
+    #[test]
+    fn bad_packets_are_refused() {
+        let good = tc().encode();
+        assert_eq!(
+            ArtTimeCode::decode(&good[..10]),
+            Err(PacketError::NotArtNet)
+        );
+        let mut b = good;
+        b[0] = b'X';
+        assert_eq!(ArtTimeCode::decode(&b), Err(PacketError::NotArtNet));
+        let mut b = good;
+        b[9] = 0x50;
+        assert_eq!(
+            ArtTimeCode::decode(&b),
+            Err(PacketError::OtherOpcode(0x5000))
+        );
+        let mut b = good;
+        b[11] = 13;
+        assert_eq!(ArtTimeCode::decode(&b), Err(PacketError::OldVersion(13)));
+        let mut b = good;
+        b[14] = 25;
+        assert_eq!(
+            ArtTimeCode::decode(&b),
+            Err(PacketError::Invalid),
+            "25 frames at EBU"
+        );
+        let mut b = good;
+        b[18] = 4;
+        assert_eq!(ArtTimeCode::decode(&b), Err(PacketError::Invalid));
+    }
+}

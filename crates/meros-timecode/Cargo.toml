@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name        = "meros-timecode"
+description = "SMPTE timecode, LTC encode and decode, MIDI Time Code and MIDI clock."
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+authors.workspace      = true
+repository.workspace   = true
+license                = "Apache-2.0"
+
+[dependencies]
+
+[lints]
+workspace = true
