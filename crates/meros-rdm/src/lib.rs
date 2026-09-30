@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+//! **ANSI E1.20 (RDM): Remote Device Management on the DMX line.**
+//!
+//! Apache-2.0 and standalone. RDM is consistently underestimated and badly
+//! implemented across the industry; a permissive, tested implementation is a
+//! public good.
+//!
+//! # The parts implementations get wrong
+//!
+//! * **The answer to a discovery branch is not an RDM message.** It is the
+//!   encoded form in [`discovery`], and a collision can decode cleanly. The
+//!   checksum is checked, and then the UID must be inside the branch asked.
+//! * **A found device must be muted** before discovery goes on, or it answers
+//!   every branch after.
+//! * **The message count is a promise.** A responder with queued messages
+//!   says so in every response; unread, the status changes are lost.
+//! * **Long answers overflow.** `ACK_OVERFLOW` means "ask again for the rest",
+//!   and the pieces are joined.
+
+pub mod discovery;
+pub mod packet;
+pub mod params;
+pub mod pid;
+pub mod responder;
+pub mod uid;
+
+pub use packet::{CommandClass, NackReason, Packet, RdmError, ResponseType};
+pub use responder::{Responder, SimLine};
+pub use uid::RdmUid;
