@@ -66,10 +66,7 @@ pub fn decode_response(b: &[u8]) -> Result<RdmUid, DiscoveryError> {
     }
     let body = rest.get(1..17).ok_or(DiscoveryError::Short)?;
     let mut decoded = [0_u8; 8];
-    for (out, pair) in decoded.iter_mut().zip(body.chunks_exact(2)) {
-        let &[a, b] = pair else {
-            return Err(DiscoveryError::Short);
-        };
+    for (out, &[a, b]) in decoded.iter_mut().zip(body.as_chunks::<2>().0) {
         if a & 0xAA != 0xAA || b & 0x55 != 0x55 {
             return Err(DiscoveryError::Encoding);
         }

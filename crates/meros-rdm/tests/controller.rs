@@ -134,7 +134,7 @@ fn ph_rdm_001_discovery() {
     // Starting incremental discovery during a sweep changes nothing.
     c2.discovery.full();
     c2.discovery.incremental();
-    assert!(c2.discovery.next().unwrap().pid == pid::DISC_UN_MUTE);
+    assert_eq!(c2.discovery.next().unwrap().pid, pid::DISC_UN_MUTE);
 
     // Full discovery un-mutes everything and finds it again.
     c.discovery.full();

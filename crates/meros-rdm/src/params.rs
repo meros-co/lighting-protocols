@@ -91,11 +91,10 @@ pub fn text_bytes(s: &str) -> Vec<u8> {
 /// A list of 16-bit values: `SUPPORTED_PARAMETERS`.
 #[must_use]
 pub fn u16s(b: &[u8]) -> Vec<u16> {
-    b.chunks_exact(2)
-        .map(|c| match c {
-            &[hi, lo] => u16::from_be_bytes([hi, lo]),
-            _ => 0,
-        })
+    b.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_be_bytes(pair))
         .collect()
 }
 
@@ -222,7 +221,9 @@ impl SlotInfo {
     /// Decode a list; a trailing partial entry is ignored.
     #[must_use]
     pub fn decode_all(b: &[u8]) -> Vec<Self> {
-        b.chunks_exact(5)
+        b.as_chunks::<5>()
+            .0
+            .iter()
             .filter_map(|c| {
                 let mut r = Reader::new(c);
                 Some(Self {
@@ -629,7 +630,9 @@ impl StatusMessage {
     /// Decode a list; a trailing partial entry is ignored.
     #[must_use]
     pub fn decode_all(b: &[u8]) -> Vec<Self> {
-        b.chunks_exact(9)
+        b.as_chunks::<9>()
+            .0
+            .iter()
             .filter_map(|c| {
                 let mut r = Reader::new(c);
                 Some(Self {
