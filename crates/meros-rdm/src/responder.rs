@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::budget::{Kind, RdmTiming};
+use crate::controller::{Exchange, RdmLine};
 use crate::discovery::{MuteResponse, branch_range, control, encode_response};
 use crate::packet::{
     ALL_SUB_DEVICES, CommandClass, MAX_PDL, NackReason, Packet, ROOT, ResponseType,
@@ -586,9 +588,13 @@ impl Responder {
     }
 }
 
-/// Many responders on one line. Answers that overlap are `AND`ed together,
-/// which is how the discovery encoding is designed to fail: a collision
-/// decodes to a bad pair or a bad checksum, almost always.
+/// Many responders on one line.
+///
+/// A collision is modelled two ways. Discovery answers have no break and are
+/// designed to overlap: they are `AND`ed, and almost always fail to decode.
+/// Ordinary responses start with a break, so two never line up bit for bit:
+/// they arrive garbled, even when their bytes are identical — which is how
+/// two devices sharing a UID are caught.
 #[derive(Clone, Debug, Default)]
 pub struct SimLine {
     /// The responders on the line.
@@ -598,6 +604,8 @@ pub struct SimLine {
     pub forged: VecDeque<Vec<u8>>,
     /// Requests sent.
     pub requests: u64,
+    /// Line timings, for how long each exchange takes.
+    pub timing: RdmTiming,
 }
 
 impl SimLine {
@@ -611,7 +619,7 @@ impl SimLine {
     }
 
     /// Send a request; get what comes back.
-    pub fn transact(&mut self, request: &[u8]) -> Option<Vec<u8>> {
+    pub fn send(&mut self, request: &[u8]) -> Option<Vec<u8>> {
         self.requests += 1;
         let p = Packet::decode(request).ok()?;
         let replies: Vec<Vec<u8>> = self
@@ -619,12 +627,18 @@ impl SimLine {
             .iter_mut()
             .filter_map(|r| r.handle(&p))
             .collect();
-        if p.pid == pid::DISC_UNIQUE_BRANCH
-            && let Some(forged) = self.forged.pop_front()
-        {
+        let branch = p.pid == pid::DISC_UNIQUE_BRANCH;
+        if branch && let Some(forged) = self.forged.pop_front() {
             return Some(forged);
         }
-        collide(&replies)
+        let mut line = collide(&replies)?;
+        if !branch
+            && replies.len() > 1
+            && let Some(last) = line.last_mut()
+        {
+            *last ^= 0xFF;
+        }
+        Some(line)
     }
 
     /// A responder, by UID.
@@ -633,7 +647,26 @@ impl SimLine {
     }
 }
 
-/// What the line carries when several answer at once.
+impl RdmLine for SimLine {
+    fn transact(&mut self, request: &[u8]) -> Exchange {
+        let t = self.timing;
+        let sent = t.packet_us(request.len());
+        let kind = Packet::decode(request).map_or(Kind::Command, |p| Kind::of(&p));
+        let reply = self.send(request);
+        let wait = match (&reply, kind) {
+            (_, Kind::Branch) => t.discovery_window_us,
+            (_, Kind::Broadcast) => 0,
+            (Some(r), Kind::Command) => t.inter_packet_us + t.packet_us(r.len()),
+            (None, Kind::Command) => t.response_timeout_us,
+        };
+        Exchange {
+            reply,
+            took_us: sent + wait + t.inter_packet_us,
+        }
+    }
+}
+
+/// What the line carries when several answer at once: the bytes `AND`ed.
 #[must_use]
 pub fn collide(replies: &[Vec<u8>]) -> Option<Vec<u8>> {
     let (first, rest) = replies.split_first()?;

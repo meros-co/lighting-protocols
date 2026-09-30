@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The controller (19 §2, `PH-RDM-001`, `PH-RDM-002`): requests, discovery
+//! and the time budget, one line at a time.
+//!
+//! Each tick the controller is given the frame period and how long the DMX
+//! frame took, and fills what is left with transactions, in this order:
+//!
+//! 1. the rest of an answer that overflowed, so the pieces are not interleaved;
+//! 2. queued messages, whenever a device says it has some — before other work,
+//!    or status changes are lost;
+//! 3. requests whose `ACK_TIMER` has run out;
+//! 4. requests, in the order submitted;
+//! 5. discovery.
+//!
+//! A device that fails three transactions in a row is marked absent, never
+//! forgotten; one answer brings it back.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use crate::budget::{Kind, RdmBudget, RdmTiming};
+use crate::discover::Discovery;
+use crate::packet::{CommandClass, NackReason, Packet, ROOT, ResponseType};
+use crate::pid;
+use crate::uid::RdmUid;
+
+/// Failures in a row that mark a device absent.
+pub const ABSENT_AFTER: u32 = 3;
+
+/// One exchange on the line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exchange {
+    /// What came back, if anything.
+    pub reply: Option<Vec<u8>>,
+    /// How long the line was busy, in microseconds.
+    pub took_us: u32,
+}
+
+/// A line that carries RDM: an interface line that can carry RDM, or a
+/// simulated one.
+pub trait RdmLine {
+    /// Send a request and wait for the answer, or its timeout.
+    fn transact(&mut self, request: &[u8]) -> Exchange;
+}
+
+/// A request to a device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    /// The caller's reference, returned with the result.
+    pub tag: u64,
+    /// The device, or a broadcast.
+    pub to: RdmUid,
+    /// The sub-device; zero for the root.
+    pub sub_device: u16,
+    /// Get or set.
+    pub class: CommandClass,
+    /// The parameter.
+    pub pid: u16,
+    /// Its data.
+    pub data: Vec<u8>,
+}
+
+impl Request {
+    /// A GET to the root device.
+    #[must_use]
+    pub fn get(tag: u64, to: RdmUid, pid: u16, data: Vec<u8>) -> Self {
+        Self {
+            tag,
+            to,
+            sub_device: ROOT,
+            class: CommandClass::Get,
+            pid,
+            data,
+        }
+    }
+
+    /// A SET to the root device.
+    #[must_use]
+    pub fn set(tag: u64, to: RdmUid, pid: u16, data: Vec<u8>) -> Self {
+        Self {
+            class: CommandClass::Set,
+            ..Self::get(tag, to, pid, data)
+        }
+    }
+
+    fn packet(&self) -> Packet {
+        Packet {
+            sub_device: self.sub_device,
+            ..Packet::request(self.class, self.to, self.pid, self.data.clone())
+        }
+    }
+}
+
+/// How a request ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Done; the data, with any overflowed pieces joined.
+    Ack(Vec<u8>),
+    /// Refused.
+    Nack(NackReason),
+    /// No answer.
+    Timeout,
+    /// An answer that could not be read, or was not an answer to this.
+    Corrupt,
+    /// A broadcast: sent, and never answered.
+    Sent,
+}
+
+/// A finished request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completed {
+    /// The request.
+    pub request: Request,
+    /// How it ended.
+    pub outcome: Outcome,
+}
+
+/// How a device is answering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Health {
+    /// Failed transactions, ever.
+    pub comms_errors: u32,
+    /// Failed transactions in a row.
+    pub consecutive: u32,
+    /// Not answering: three failures in a row.
+    pub absent: bool,
+}
+
+/// What a tick did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TickReport {
+    /// The gap the tick had, in microseconds.
+    pub gap_us: i64,
+    /// Transactions sent.
+    pub transactions: u32,
+    /// Line time they took, in microseconds.
+    pub used_us: u32,
+    /// Work was waiting that did not fit in the gap.
+    pub starved: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Job {
+    request: Request,
+    collected: Vec<u8>,
+}
+
+/// Where the next transaction comes from.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    Overflow,
+    Drain,
+    Deferred(usize),
+    Queue,
+    Discovery,
+}
+
+/// The controller of one line.
+#[derive(Clone, Debug)]
+pub struct Controller {
+    /// The controller's own UID.
+    pub uid: RdmUid,
+    /// Line timings.
+    pub timing: RdmTiming,
+    /// The time budget.
+    pub budget: RdmBudget,
+    /// Discovery.
+    pub discovery: Discovery,
+    transaction: u8,
+    overflow: Option<Job>,
+    drains: VecDeque<RdmUid>,
+    deferred: Vec<(f64, Job)>,
+    queue: VecDeque<Job>,
+    completed: Vec<Completed>,
+    messages: Vec<(RdmUid, Packet)>,
+    health: BTreeMap<RdmUid, Health>,
+}
+
+impl Controller {
+    /// A controller with the given UID.
+    #[must_use]
+    pub fn new(uid: RdmUid) -> Self {
+        Self {
+            uid,
+            timing: RdmTiming::default(),
+            budget: RdmBudget::default(),
+            discovery: Discovery::default(),
+            transaction: 0,
+            overflow: None,
+            drains: VecDeque::new(),
+            deferred: Vec::new(),
+            queue: VecDeque::new(),
+            completed: Vec::new(),
+            messages: Vec::new(),
+            health: BTreeMap::new(),
+        }
+    }
+
+    /// Queue a request.
+    pub fn submit(&mut self, request: Request) {
+        self.queue.push_back(Job {
+            request,
+            collected: Vec::new(),
+        });
+    }
+
+    /// Requests not yet finished.
+    #[must_use]
+    pub fn pending(&self) -> usize {
+        self.queue.len() + self.deferred.len() + usize::from(self.overflow.is_some())
+    }
+
+    /// Finished requests, since last asked.
+    pub fn take_completed(&mut self) -> Vec<Completed> {
+        std::mem::take(&mut self.completed)
+    }
+
+    /// Queued messages collected from devices, since last asked.
+    pub fn take_messages(&mut self) -> Vec<(RdmUid, Packet)> {
+        std::mem::take(&mut self.messages)
+    }
+
+    /// How a device is answering.
+    #[must_use]
+    pub fn health(&self, uid: RdmUid) -> Health {
+        self.health.get(&uid).copied().unwrap_or_default()
+    }
+
+    fn source(&self, now: f64) -> Option<Source> {
+        if self.overflow.is_some() {
+            return Some(Source::Overflow);
+        }
+        if !self.drains.is_empty() {
+            return Some(Source::Drain);
+        }
+        if let Some(i) = self.deferred.iter().position(|(due, _)| *due <= now) {
+            return Some(Source::Deferred(i));
+        }
+        if !self.queue.is_empty() {
+            return Some(Source::Queue);
+        }
+        self.discovery.running().then_some(Source::Discovery)
+    }
+
+    fn packet(&self, source: Source) -> Option<Packet> {
+        match source {
+            Source::Overflow => self.overflow.as_ref().map(|j| j.request.packet()),
+            Source::Drain => self.drains.front().map(|&uid| {
+                Packet::request(
+                    CommandClass::Get,
+                    uid,
+                    pid::QUEUED_MESSAGE,
+                    vec![crate::params::status::ADVISORY],
+                )
+            }),
+            Source::Deferred(i) => self.deferred.get(i).map(|(_, j)| j.request.packet()),
+            Source::Queue => self.queue.front().map(|j| j.request.packet()),
+            Source::Discovery => self.discovery.next(),
+        }
+    }
+
+    /// Fill the gap after one DMX frame. `now` is in seconds; the period and
+    /// the frame are in microseconds.
+    pub fn tick(
+        &mut self,
+        now: f64,
+        period_us: u32,
+        dmx_frame_us: u32,
+        line: &mut dyn RdmLine,
+    ) -> TickReport {
+        self.budget.refill(now);
+        let gap = self.budget.gap_us(period_us, dmx_frame_us);
+        let mut report = TickReport {
+            gap_us: gap,
+            ..TickReport::default()
+        };
+        let mut remaining = gap;
+        while let Some(source) = self.source(now) {
+            let Some(mut packet) = self.packet(source) else {
+                break;
+            };
+            packet.source = self.uid;
+            packet.transaction = self.transaction;
+            let worst = self.budget.worst_case_us(&self.timing, &packet);
+            if remaining < i64::from(worst) {
+                report.starved = true;
+                break;
+            }
+            if !self.budget.spend() {
+                break;
+            }
+            self.transaction = self.transaction.wrapping_add(1);
+            let exchange = line.transact(&packet.encode());
+            remaining -= i64::from(exchange.took_us);
+            report.transactions += 1;
+            report.used_us = report.used_us.saturating_add(exchange.took_us);
+            self.budget.observe(Kind::of(&packet), exchange.took_us);
+            self.settle(source, &packet, exchange.reply.as_deref(), now);
+        }
+        report
+    }
+
+    fn take(&mut self, source: Source) -> Option<Job> {
+        match source {
+            Source::Overflow => self.overflow.take(),
+            Source::Deferred(i) => (i < self.deferred.len()).then(|| self.deferred.remove(i).1),
+            Source::Queue => self.queue.pop_front(),
+            Source::Drain | Source::Discovery => None,
+        }
+    }
+
+    fn failed(&mut self, uid: RdmUid) {
+        let h = self.health.entry(uid).or_default();
+        h.comms_errors += 1;
+        h.consecutive += 1;
+        h.absent = h.consecutive >= ABSENT_AFTER;
+    }
+
+    fn answered(&mut self, uid: RdmUid, message_count: u8) {
+        let h = self.health.entry(uid).or_default();
+        h.consecutive = 0;
+        h.absent = false;
+        if message_count > 0 && !self.drains.contains(&uid) {
+            self.drains.push_back(uid);
+        }
+    }
+
+    /// Read a reply as the answer to `sent`, or `None`.
+    fn answer_to(sent: &Packet, reply: &[u8]) -> Option<Packet> {
+        let p = Packet::decode(reply).ok()?;
+        let pid_matches = p.pid == sent.pid || sent.pid == pid::QUEUED_MESSAGE;
+        (p.source == sent.destination
+            && p.destination == sent.source
+            && p.transaction == sent.transaction
+            && p.sub_device == sent.sub_device
+            && p.command_class == sent.command_class.response()
+            && pid_matches)
+            .then_some(p)
+    }
+
+    fn settle(&mut self, source: Source, sent: &Packet, reply: Option<&[u8]>, now: f64) {
+        match source {
+            Source::Discovery => self.discovery.answer(reply),
+            Source::Drain => {
+                let Some(uid) = self.drains.pop_front() else {
+                    return;
+                };
+                match reply.and_then(|r| Self::answer_to(sent, r)) {
+                    Some(p) => {
+                        self.answered(uid, p.message_count);
+                        let empty = p.pid == pid::STATUS_MESSAGES && p.data.is_empty();
+                        if !empty {
+                            self.messages.push((uid, p));
+                        }
+                    }
+                    None => self.failed(uid),
+                }
+            }
+            _ => {
+                if let Some(job) = self.take(source) {
+                    self.finish(job, sent, reply, now);
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, mut job: Job, sent: &Packet, reply: Option<&[u8]>, now: f64) {
+        let to = job.request.to;
+        let outcome = if to.is_broadcast() {
+            Outcome::Sent
+        } else {
+            match reply.map(|r| Self::answer_to(sent, r)) {
+                None => {
+                    self.failed(to);
+                    Outcome::Timeout
+                }
+                Some(None) => {
+                    self.failed(to);
+                    Outcome::Corrupt
+                }
+                Some(Some(p)) => {
+                    self.answered(to, p.message_count);
+                    match p.response_type() {
+                        Some(ResponseType::Ack) => {
+                            job.collected.extend(p.data);
+                            Outcome::Ack(job.collected)
+                        }
+                        Some(ResponseType::AckOverflow) => {
+                            job.collected.extend(p.data);
+                            self.overflow = Some(job);
+                            return;
+                        }
+                        Some(ResponseType::AckTimer) => {
+                            let tenths = match p.data.as_slice() {
+                                &[hi, lo, ..] => u16::from_be_bytes([hi, lo]),
+                                _ => 0,
+                            };
+                            self.deferred.push((now + f64::from(tenths) / 10.0, job));
+                            return;
+                        }
+                        Some(ResponseType::Nack) => {
+                            Outcome::Nack(p.nack_reason().unwrap_or(NackReason::Other(u16::MAX)))
+                        }
+                        None => Outcome::Corrupt,
+                    }
+                }
+            }
+        };
+        self.completed.push(Completed {
+            request: job.request,
+            outcome,
+        });
+    }
+}

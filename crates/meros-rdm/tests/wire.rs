@@ -200,7 +200,7 @@ fn responders_answer_discovery() {
     let b = RdmUid::new(0x4150, 20);
     let mut line = SimLine::new(vec![Responder::new(a, "A"), Responder::new(b, "B")]);
     let ask = |line: &mut SimLine, lo, hi| {
-        line.transact(&branch(RdmUid::new(0x4150, lo), RdmUid::new(0x4150, hi)).encode())
+        line.send(&branch(RdmUid::new(0x4150, lo), RdmUid::new(0x4150, hi)).encode())
     };
     assert!(ask(&mut line, 0, 5).is_none(), "nobody in the branch");
     assert_eq!(decode_response(&ask(&mut line, 0, 15).unwrap()), Ok(a));
@@ -215,7 +215,7 @@ fn responders_answer_discovery() {
     );
 
     // Muted, it stays quiet; the answer to a mute says what it is.
-    let answer = Packet::decode(&line.transact(&mute(a, true).encode()).unwrap()).unwrap();
+    let answer = Packet::decode(&line.send(&mute(a, true).encode()).unwrap()).unwrap();
     assert_eq!(
         (answer.command_class, answer.pid, answer.source),
         (CommandClass::DiscoveryResponse, pid::DISC_MUTE, a)
@@ -229,11 +229,11 @@ fn responders_answer_discovery() {
     );
     assert_eq!(decode_response(&ask(&mut line, 0, 30).unwrap()), Ok(b));
     // A broadcast un-mute is obeyed and not answered.
-    assert!(line.transact(&mute(RdmUid::ALL, false).encode()).is_none());
+    assert!(line.send(&mute(RdmUid::ALL, false).encode()).is_none());
     assert!(decode_response(&ask(&mut line, 0, 30).unwrap()).is_err());
     // A device that ignores mutes keeps answering.
     line.responder(a).unwrap().mutes = false;
-    line.transact(&mute(RdmUid::ALL, true).encode());
+    line.send(&mute(RdmUid::ALL, true).encode());
     assert_eq!(decode_response(&ask(&mut line, 0, 30).unwrap()), Ok(a));
     // A device with sub-devices says so; a binding UID travels with it.
     let r = line.responder(b).unwrap();
@@ -245,7 +245,7 @@ fn responders_answer_discovery() {
             identify: false,
         },
     );
-    let answer = Packet::decode(&line.transact(&mute(b, true).encode()).unwrap()).unwrap();
+    let answer = Packet::decode(&line.send(&mute(b, true).encode()).unwrap()).unwrap();
     assert_eq!(
         MuteResponse::decode(&answer.data).control,
         control::SUB_DEVICE
@@ -264,10 +264,10 @@ fn responders_answer_discovery() {
     );
     // An absent device answers nothing; neither is a response answered.
     line.responder(b).unwrap().present = false;
-    assert!(line.transact(&mute(b, true).encode()).is_none());
-    assert!(line.transact(&[0xCC, 0x01]).is_none());
+    assert!(line.send(&mute(b, true).encode()).is_none());
+    assert!(line.send(&[0xCC, 0x01]).is_none());
     let reply = Packet::request(CommandClass::GetResponse, a, pid::DEVICE_INFO, vec![]);
-    assert!(line.transact(&reply.encode()).is_none());
+    assert!(line.send(&reply.encode()).is_none());
     assert_eq!(line.requests, 14);
 }
 
@@ -277,7 +277,7 @@ fn get(line: &mut SimLine, to: RdmUid, pid: u16, data: Vec<u8>) -> Packet {
         transaction: 9,
         ..Packet::request(CommandClass::Get, to, pid, data)
     };
-    Packet::decode(&line.transact(&request.encode()).unwrap()).unwrap()
+    Packet::decode(&line.send(&request.encode()).unwrap()).unwrap()
 }
 
 fn set(line: &mut SimLine, to: RdmUid, pid: u16, data: Vec<u8>) -> Option<Packet> {
@@ -285,7 +285,7 @@ fn set(line: &mut SimLine, to: RdmUid, pid: u16, data: Vec<u8>) -> Option<Packet
         source: CONTROLLER,
         ..Packet::request(CommandClass::Set, to, pid, data)
     };
-    line.transact(&request.encode())
+    line.send(&request.encode())
         .map(|b| Packet::decode(&b).unwrap())
 }
 
@@ -918,9 +918,8 @@ fn sub_devices_are_addressed() {
         source: CONTROLLER,
         ..Packet::request(class, uid, pid, data)
     };
-    let ask = |line: &mut SimLine, p: Packet| {
-        Packet::decode(&line.transact(&p.encode()).unwrap()).unwrap()
-    };
+    let ask =
+        |line: &mut SimLine, p: Packet| Packet::decode(&line.send(&p.encode()).unwrap()).unwrap();
     let r = ask(
         &mut line,
         on(7, CommandClass::Get, pid::DMX_START_ADDRESS, vec![]),

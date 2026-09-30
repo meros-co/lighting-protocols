@@ -17,6 +17,9 @@
 //! * **Long answers overflow.** `ACK_OVERFLOW` means "ask again for the rest",
 //!   and the pieces are joined.
 
+pub mod budget;
+pub mod controller;
+pub mod discover;
 pub mod discovery;
 pub mod packet;
 pub mod params;
@@ -24,6 +27,9 @@ pub mod pid;
 pub mod responder;
 pub mod uid;
 
+pub use budget::{BudgetMode, RdmBudget, RdmTiming};
+pub use controller::{Completed, Controller, Outcome, RdmLine, Request};
+pub use discover::Discovery;
 pub use packet::{CommandClass, NackReason, Packet, RdmError, ResponseType};
 pub use responder::{Responder, SimLine};
 pub use uid::RdmUid;
