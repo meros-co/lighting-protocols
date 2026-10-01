@@ -4,7 +4,9 @@
 use std::fmt;
 
 /// A SMPTE frame rate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum FrameRate {
     /// 24 fps — film.
     F24,
@@ -83,7 +85,9 @@ const FRAMES_PER_MIN_DF: u32 = 1_798;
 /// **Frame-exact, never a float** (14 §1): 29.97 drop-frame is not
 /// representable in decimal seconds without accumulating error over an hour.
 /// Ordering is by label within a rate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct Timecode {
     /// Hours, 0–23.
     pub h: u8,
