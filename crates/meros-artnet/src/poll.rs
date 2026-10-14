@@ -8,6 +8,8 @@
 //!   binds.
 //! * **Multi-port nodes on one IP** (the Art-Net 4 change): each logical port
 //!   is described by its own reply, told apart by `BindIndex` from 1.
+//! * **Older nodes describe up to four ports in one reply**, `NumPorts` of
+//!   them, sharing the reply's Net and Sub-Net. Every one is read.
 //! * **Overlapping Port-Addresses** between nodes are listed and reported, not
 //!   guessed at.
 
@@ -26,6 +28,8 @@ pub const OP_POLL_REPLY: u16 = 0x2100;
 pub const PORT: u16 = 0x1936;
 /// An Art-Net 4 `ArtPollReply` is this long.
 pub const POLL_REPLY_LEN: usize = 239;
+/// The most ports one `ArtPollReply` describes.
+pub const PORTS_PER_REPLY: usize = 4;
 
 /// `ArtPoll` flag: send `ArtPollReply` whenever the node's state changes.
 pub const POLL_REPLY_ON_CHANGE: u8 = 0b0000_0010;
@@ -97,7 +101,8 @@ pub struct Port {
     pub output: bool,
 }
 
-/// `ArtPollReply`, one per logical port.
+/// `ArtPollReply`: one per logical port from an Art-Net 4 node, up to four
+/// ports in one from an older one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArtPollReply {
     /// The node's address.
@@ -114,8 +119,10 @@ pub struct ArtPollReply {
     pub long_name: String,
     /// The node's status report.
     pub report: String,
-    /// The port this reply describes.
-    pub port: Port,
+    /// The ports this reply describes: one from an Art-Net 4 node, up to
+    /// [`PORTS_PER_REPLY`] from an older one. A port that both inputs and
+    /// outputs is listed once each way.
+    pub ports: Vec<Port>,
     /// The node's MAC address.
     pub mac: [u8; 6],
     /// The root address of the node, for multi-port nodes behind one IP.
@@ -126,16 +133,22 @@ pub struct ArtPollReply {
 
 impl ArtPollReply {
     /// Encode: 239 bytes, Art-Net 4. `ArtPollReply` carries no version.
+    ///
+    /// The first [`PORTS_PER_REPLY`] ports are described, with the first
+    /// one's Net and Sub-Net: a reply has one of each, so the ports in it
+    /// must share them.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
+        let ports = self.ports.get(..PORTS_PER_REPLY).unwrap_or(&self.ports);
+        let first = ports.first().map(|p| p.address);
         let mut b = Vec::with_capacity(POLL_REPLY_LEN);
         b.extend_from_slice(&crate::ID);
         b.extend_from_slice(&OP_POLL_REPLY.to_le_bytes());
         b.extend_from_slice(&self.ip.octets());
         b.extend_from_slice(&PORT.to_le_bytes());
         b.extend_from_slice(&self.version.to_be_bytes());
-        b.push(self.port.address.net());
-        b.push(self.port.address.subnet());
+        b.push(first.map_or(0, PortAddress::net));
+        b.push(first.map_or(0, PortAddress::subnet));
         b.extend_from_slice(&self.oem.to_be_bytes());
         b.push(0); // UBEA
         b.push(0); // Status1
@@ -143,31 +156,26 @@ impl ArtPollReply {
         put_text(&mut b, &self.short_name, 18);
         put_text(&mut b, &self.long_name, 64);
         put_text(&mut b, &self.report, 64);
-        b.extend_from_slice(&1_u16.to_be_bytes()); // NumPorts
-        // PortTypes: DMX512 protocol, and which way it goes.
-        b.extend_from_slice(&[if self.port.output { 0x80 } else { 0x40 }, 0, 0, 0]);
-        b.extend_from_slice(&[0; 4]); // GoodInput
-        b.extend_from_slice(&[if self.port.output { 0x80 } else { 0 }, 0, 0, 0]); // GoodOutputA
-        b.extend_from_slice(&[
-            if self.port.output {
-                0
-            } else {
-                self.port.address.universe()
-            },
-            0,
-            0,
-            0,
-        ]);
-        b.extend_from_slice(&[
-            if self.port.output {
-                self.port.address.universe()
-            } else {
-                0
-            },
-            0,
-            0,
-            0,
-        ]);
+        // NumPorts: at most four, so it fits.
+        b.extend_from_slice(&u16::try_from(ports.len()).unwrap_or(0).to_be_bytes());
+        // Per port: its type (DMX512, and which way), GoodInput, GoodOutputA,
+        // SwIn and SwOut.
+        let field = |f: &dyn Fn(&Port) -> u8| -> [u8; PORTS_PER_REPLY] {
+            let mut out = [0; PORTS_PER_REPLY];
+            for (slot, p) in out.iter_mut().zip(ports) {
+                *slot = f(p);
+            }
+            out
+        };
+        b.extend_from_slice(&field(&|p| if p.output { 0x80 } else { 0x40 }));
+        b.extend_from_slice(&[0; PORTS_PER_REPLY]); // GoodInput
+        b.extend_from_slice(&field(&|p| if p.output { 0x80 } else { 0 }));
+        b.extend_from_slice(&field(&|p| {
+            if p.output { 0 } else { p.address.universe() }
+        }));
+        b.extend_from_slice(&field(&|p| {
+            if p.output { p.address.universe() } else { 0 }
+        }));
         b.extend_from_slice(&[0, 0, 0]); // AcnPriority, SwMacro, SwRemote
         b.extend_from_slice(&[0, 0, 0]); // Spare
         b.push(0); // Style: StNode
@@ -200,10 +208,25 @@ impl ArtPollReply {
                 byte(b, at + 3)?,
             ))
         };
-        let output = byte(b, 174)? & 0x80 != 0;
-        let universe = byte(b, if output { 190 } else { 186 })? & 0xF;
-        let address = PortAddress::from_parts(byte(b, 18)? & 0x7F, byte(b, 19)? & 0xF, universe)
-            .ok_or(PacketError::Invalid)?;
+        let (net, subnet) = (byte(b, 18)? & 0x7F, byte(b, 19)? & 0xF);
+        // NumPorts is the larger of the inputs and outputs; a node that sets
+        // none is read by its port types alone.
+        let count = match usize::from(u16::from_be_bytes([byte(b, 172)?, byte(b, 173)?])) {
+            0 => PORTS_PER_REPLY,
+            n => n.min(PORTS_PER_REPLY),
+        };
+        let mut ports = Vec::new();
+        for i in 0..count {
+            let kind = byte(b, 174 + i)?;
+            for (output, switch) in [(true, 190), (false, 186)] {
+                if kind & if output { 0x80 } else { 0x40 } != 0 {
+                    let universe = byte(b, switch + i)? & 0xF;
+                    let address = PortAddress::from_parts(net, subnet, universe)
+                        .ok_or(PacketError::Invalid)?;
+                    ports.push(Port { address, output });
+                }
+            }
+        }
         let mut mac = [0; 6];
         if let Some(m) = b.get(201..207) {
             mac.copy_from_slice(m);
@@ -217,7 +240,7 @@ impl ArtPollReply {
             short_name: text(b, 26, 18),
             long_name: text(b, 44, 64),
             report: text(b, 108, 64),
-            port: Port { address, output },
+            ports,
             mac,
             bind_ip: if b.len() >= 211 { ip(207)? } else { node_ip },
             bind_index: if b.len() > 211 { byte(b, 211)? } else { 0 },
@@ -265,7 +288,7 @@ impl Node {
                 short_name: self.short_name.clone(),
                 long_name: self.long_name.clone(),
                 report: self.report.clone(),
-                port: *port,
+                ports: vec![*port],
                 mac: self.mac,
                 bind_ip: self.ip,
                 bind_index,
@@ -305,11 +328,10 @@ impl NodeTable {
     #[must_use]
     pub fn conflicts(&self) -> BTreeMap<PortAddress, BTreeSet<Ipv4Addr>> {
         let mut by_address: BTreeMap<PortAddress, BTreeSet<Ipv4Addr>> = BTreeMap::new();
-        for r in self.ports.values().filter(|r| r.port.output) {
-            by_address
-                .entry(r.port.address)
-                .or_default()
-                .insert(r.bind_ip);
+        for r in self.ports.values() {
+            for p in r.ports.iter().filter(|p| p.output) {
+                by_address.entry(p.address).or_default().insert(r.bind_ip);
+            }
         }
         by_address.retain(|_, nodes| nodes.len() > 1);
         by_address

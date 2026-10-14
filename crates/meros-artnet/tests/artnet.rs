@@ -226,8 +226,11 @@ fn poll_and_reply() {
     assert_eq!(ArtPollReply::decode(&b).unwrap(), replies[1]);
     let input = ArtPollReply::decode(&replies[2].encode()).unwrap();
     assert_eq!(
-        (input.port.output, input.port.address),
-        (false, pa(0, 1, 2))
+        input.ports,
+        [Port {
+            address: pa(0, 1, 2),
+            output: false
+        }]
     );
     // An older, shorter reply is still a node.
     let old = ArtPollReply::decode(&b[..207]).unwrap();
@@ -377,3 +380,76 @@ fn triggers_and_classification() {
     assert_eq!(classify(&other), Ok(Packet::Other(0x4200)));
     assert_eq!(classify(b"sACN? no"), Err(PacketError::NotArtNet));
 }
+
+/// An older node describes up to four ports in one reply. Every one is read,
+/// a port that goes both ways counts each way, and the node table finds
+/// conflicts among them.
+#[test]
+fn an_older_reply_describes_every_port() {
+    let one = node(&[Port {
+        address: pa(0, 0, 0),
+        output: true,
+    }])
+    .poll_replies()[0]
+        .clone();
+    let four = ArtPollReply {
+        ports: [0, 1, 2, 3]
+            .into_iter()
+            .map(|u| Port {
+                address: pa(3, 4, u),
+                output: u != 2,
+            })
+            .collect(),
+        ..one
+    };
+    let b = four.encode();
+    assert_eq!((b[18], b[19]), (3, 4), "the shared Net and Sub-Net");
+    assert_eq!((b[172], b[173]), (0, 4), "NumPorts");
+    assert_eq!(&b[174..178], &[0x80, 0x80, 0x40, 0x80], "PortTypes");
+    assert_eq!(&b[186..190], &[0, 0, 2, 0], "SwIn");
+    assert_eq!(&b[190..194], &[0, 1, 0, 3], "SwOut");
+    assert_eq!(ArtPollReply::decode(&b).unwrap(), four);
+
+    // A port that inputs and outputs, from a node that leaves NumPorts at 0.
+    let mut both = b.clone();
+    both[173] = 0;
+    both[174..178].copy_from_slice(&[0xC0, 0, 0, 0]);
+    both[186] = 5;
+    both[190] = 6;
+    let ports = ArtPollReply::decode(&both).unwrap().ports;
+    assert_eq!(
+        ports,
+        [
+            Port {
+                address: pa(3, 4, 6),
+                output: true
+            },
+            Port {
+                address: pa(3, 4, 5),
+                output: false
+            },
+        ]
+    );
+    // Ports past NumPorts are not read, whatever their bytes say.
+    let mut one = b.clone();
+    one[173] = 1;
+    assert_eq!(ArtPollReply::decode(&one).unwrap().ports.len(), 1);
+
+    // Two older nodes each driving 3:4:3: a conflict, as with Art-Net 4.
+    let mut table = NodeTable::default();
+    table.heard(four.clone());
+    table.heard(ArtPollReply {
+        ip: Ipv4Addr::new(2, 0, 0, 20),
+        bind_ip: Ipv4Addr::new(2, 0, 0, 20),
+        ports: vec![Port {
+            address: pa(3, 4, 3),
+            output: true,
+        }],
+        ..four
+    });
+    assert_eq!(
+        table.conflicts().keys().copied().collect::<Vec<_>>(),
+        [pa(3, 4, 3)]
+    );
+}
+
