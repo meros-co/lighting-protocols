@@ -9,13 +9,14 @@
 
 use crate::{FrameRate, Timecode};
 
-/// The rate code MTC carries in the hour byte.
+/// The rate code MTC carries in the hour byte. MTC has four: 23.976 goes as
+/// 24, 29.97 non-drop as 30, and rates above 30 as their carried rate.
 fn rate_code(rate: FrameRate) -> u8 {
-    match rate {
-        FrameRate::F24 => 0,
+    match rate.carried() {
         FrameRate::F25 => 1,
         FrameRate::F2997Df => 2,
         FrameRate::F2997Nd | FrameRate::F30 => 3,
+        _ => 0,
     }
 }
 
@@ -30,9 +31,11 @@ fn rate_of(code: u8) -> FrameRate {
 
 /// The eight quarter-frame messages for a timecode, in forward order.
 ///
-/// MTC has no code for 29.97 non-drop; it is sent as 30.
+/// MTC has no code for 29.97 non-drop; it is sent as 30. Above 30 fps the
+/// label is the pair it falls in, at the carried rate.
 #[must_use]
 pub fn quarter_frames(tc: Timecode) -> [[u8; 2]; 8] {
+    let tc = tc.carried();
     let hour = tc.h | rate_code(tc.rate) << 5;
     let values = [tc.f, tc.s, tc.m, hour];
     let mut out = [[0u8; 2]; 8];
@@ -45,9 +48,11 @@ pub fn quarter_frames(tc: Timecode) -> [[u8; 2]; 8] {
     out
 }
 
-/// The full-frame `SysEx` for a timecode.
+/// The full-frame `SysEx` for a timecode: above 30 fps, the pair it falls
+/// in.
 #[must_use]
 pub fn full_frame(tc: Timecode) -> [u8; 10] {
+    let tc = tc.carried();
     [
         0xF0,
         0x7F,
@@ -174,7 +179,7 @@ impl MtcDecoder {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -205,6 +210,47 @@ mod tests {
                 "{rate:?}"
             );
         }
+    }
+
+    /// MTC has four rate codes: 23.976 goes as 24, and rates above 30 as
+    /// their carried rate, one label per pair of frames.
+    #[test]
+    fn other_rates_go_as_the_rate_mtc_has() {
+        let carried = |tc: Timecode| {
+            let mut dec = MtcDecoder::new();
+            let mut got = None;
+            for b in full_frame(tc) {
+                got = dec.feed(b).or(got);
+            }
+            match got {
+                Some(MtcEvent::Locate(t)) => t,
+                other => panic!("{other:?}"),
+            }
+        };
+        let at = |f, rate| Timecode::new(13, 9, 59, f, rate).unwrap();
+        assert_eq!(carried(at(23, FrameRate::F23976)), at(23, FrameRate::F24));
+        assert_eq!(carried(at(49, FrameRate::F50)), at(24, FrameRate::F25));
+        assert_eq!(carried(at(59, FrameRate::F60)), at(29, FrameRate::F30));
+        assert_eq!(
+            carried(at(58, FrameRate::F5994Df)),
+            at(29, FrameRate::F2997Df)
+        );
+        assert_eq!(full_frame(at(10, FrameRate::F5994Nd))[5] >> 5, 3, "as 30");
+        // Quarter frames carry the pair too.
+        let mut dec = MtcDecoder::new();
+        let mut got = None;
+        for msg in quarter_frames(at(40, FrameRate::F50)) {
+            for b in msg {
+                got = dec.feed(b).or(got);
+            }
+        }
+        assert_eq!(
+            got,
+            Some(MtcEvent::Running {
+                tc: at(20, FrameRate::F25).add_frames(2),
+                reverse: false
+            })
+        );
     }
 
     #[test]

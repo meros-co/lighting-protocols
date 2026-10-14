@@ -7,8 +7,8 @@
 //! decoders that lose lock at anything but exactly nominal speed. This crate
 //! aims to get both right, once, for anyone.
 //!
-//! * [`Timecode`] — frame-exact, never a float; all five SMPTE rates,
-//!   including 29.97 drop-frame.
+//! * [`Timecode`] — frame-exact, never a float; ten rates from 23.976 to 60,
+//!   including drop-frame at 29.97 and 59.94.
 //! * [`ltc`] — linear timecode: biphase-mark encode to samples, decode from
 //!   samples with direction and speed, and polarity checking.
 //! * [`mtc`] — MIDI Time Code quarter-frame and full-frame messages.

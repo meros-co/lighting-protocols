@@ -58,9 +58,11 @@ pub struct LtcFrame {
 }
 
 impl LtcFrame {
-    /// The fields of a timecode, no user bits.
+    /// The fields of a timecode, no user bits. Above 30 fps, the pair it
+    /// falls in ([`Timecode::carried`]).
     #[must_use]
     pub fn of(tc: Timecode) -> Self {
+        let tc = tc.carried();
         Self {
             h: tc.h,
             m: tc.m,
@@ -73,12 +75,13 @@ impl LtcFrame {
     }
 
     /// The timecode at a rate the receiver knows or measured. LTC carries the
-    /// drop flag but not the rate itself.
+    /// drop flag but not the rate itself. Above 30 fps, the first frame of
+    /// the pair.
     ///
     /// # Errors
     /// As [`Timecode::new`].
     pub fn timecode(self, rate: FrameRate) -> Result<Timecode, crate::TimecodeError> {
-        Timecode::new(self.h, self.m, self.s, self.f, rate)
+        Timecode::uncarried(self.h, self.m, self.s, self.f, rate)
     }
 
     /// The 80 bits, index 0 transmitted first, with the polarity bit set for
@@ -161,7 +164,11 @@ fn odd_zeros(b: &[u8; 80]) -> bool {
 }
 
 fn polarity_bit(rate: FrameRate) -> usize {
-    if rate == FrameRate::F25 { 59 } else { 27 }
+    if rate.carried() == FrameRate::F25 {
+        59
+    } else {
+        27
+    }
 }
 
 /// Generates LTC audio (14 §3).
@@ -199,9 +206,10 @@ impl LtcEncoder {
         self.next
     }
 
-    /// Append one frame's samples.
+    /// Append one frame's samples: one word's, which above 30 fps is a pair
+    /// of frames' worth.
     pub fn frame(&mut self, frame: LtcFrame, rate: FrameRate, out: &mut Vec<f32>) {
-        let bit_len = self.sample_rate / (rate.fps() * 80.0);
+        let bit_len = self.sample_rate / (rate.carried().fps() * 80.0);
         for bit in frame.bits(rate) {
             self.level = -self.level;
             let start = self.cursor;
@@ -252,16 +260,17 @@ pub struct Decoded {
 impl Decoded {
     /// The time **now**, at a rate the receiver knows: a frame is decoded as
     /// its last bit arrives, which is when the next frame starts — one frame
-    /// on in the direction of travel. Reporting the decoded label instead puts
-    /// everything that follows a frame late.
+    /// on in the direction of travel, or one pair above 30 fps. Reporting the
+    /// decoded label instead puts everything that follows a frame late.
     ///
     /// # Errors
     /// As [`Timecode::new`].
     pub fn now(&self, rate: FrameRate) -> Result<Timecode, crate::TimecodeError> {
         let tc = self.frame.timecode(rate)?;
+        let step = i64::from(rate.per_carried_frame());
         Ok(match self.direction {
-            Direction::Forward => tc.add_frames(1),
-            Direction::Reverse => tc.add_frames(-1),
+            Direction::Forward => tc.add_frames(step),
+            Direction::Reverse => tc.add_frames(-step),
         })
     }
 }
@@ -442,8 +451,11 @@ mod tests {
 
     const SR: f64 = 48_000.0;
 
+    /// Successive labels LTC carries: every frame, or every pair above
+    /// 30 fps.
     fn frames(from: Timecode, n: i64) -> Vec<Timecode> {
-        (0..n).map(|i| from.add_frames(i)).collect()
+        let step = i64::from(from.rate.per_carried_frame());
+        (0..n).map(|i| from.add_frames(i * step)).collect()
     }
 
     fn encode(rate: FrameRate, tcs: &[Timecode], sample_rate: f64) -> Vec<f32> {
@@ -473,8 +485,8 @@ mod tests {
         }
     }
 
-    /// Synthesised LTC at all five rates decodes, at nominal speed, at ±10%,
-    /// and in reverse; a corrupted frame is rejected.
+    /// Synthesised LTC at every rate decodes, at nominal speed, at ±10%, and
+    /// in reverse; a corrupted frame is rejected.
     #[test]
     fn ph_tc_001_ltc_decode() {
         for rate in FrameRate::ALL {
@@ -503,7 +515,7 @@ mod tests {
                     "{rate:?} ×{speed}"
                 );
                 let period = got.last().unwrap().period.unwrap();
-                let measured = SR / period / rate.fps();
+                let measured = SR / period / rate.carried().fps();
                 assert!(
                     (measured - speed).abs() < 0.01,
                     "{rate:?}: speed {measured}"
@@ -519,8 +531,9 @@ mod tests {
                 .iter()
                 .map(|d| d.frame.timecode(rate).unwrap())
                 .collect();
+            let step = i64::from(rate.per_carried_frame());
             assert!(
-                decoded.windows(2).all(|w| w[1].add_frames(1) == w[0]),
+                decoded.windows(2).all(|w| w[1].add_frames(step) == w[0]),
                 "{rate:?}: descending"
             );
         }
