@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! **ANSI E1.31 (sACN): streaming DMX over IP.**
 //!
-//! Apache-2.0 and standalone — no dependencies beyond `std`. sACN is a public
+//! AGPL-3.0-only and standalone — no dependencies beyond `std`. sACN is a public
 //! standard, and wide adoption of a correct implementation removes
 //! interoperability failures that everyone otherwise works around privately.
 //!

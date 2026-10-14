@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! The controller (19 §2, `PH-RDM-001`, `PH-RDM-002`): requests, discovery
 //! and the time budget, one line at a time.
 //!

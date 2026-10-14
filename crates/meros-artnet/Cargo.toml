@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name        = "meros-artnet"
 description = "Art-Net 4 packets: DMX, sync, discovery, RDM, timecode and triggers."
@@ -7,7 +7,7 @@ edition.workspace      = true
 rust-version.workspace = true
 authors.workspace      = true
 repository.workspace   = true
-license                = "Apache-2.0"
+license                = "AGPL-3.0-only"
 publish.workspace      = true
 
 [dependencies]

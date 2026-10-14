@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! **SMPTE timecode, LTC, MIDI Time Code and MIDI clock.**
 //!
-//! Apache-2.0 and standalone — no dependencies beyond `std`. Timecode is how
+//! AGPL-3.0-only and standalone — no dependencies beyond `std`. Timecode is how
 //! lighting, sound and video agree on time, and the two classic failures are
 //! both arithmetic: drop-frame conversions that are off at minute ten, and LTC
 //! decoders that lose lock at anything but exactly nominal speed. This crate

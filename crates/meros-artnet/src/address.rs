@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Port-Addresses (Art-Net 4): fifteen bits — a Net of seven, a Sub-Net of
 //! four, and a Universe of four.
 //!

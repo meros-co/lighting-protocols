@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RDM over Art-Net: the table of devices behind each port (`ArtTodRequest`,
 //! `ArtTodData`, `ArtTodControl`), and RDM messages themselves (`ArtRdm`).
 //!

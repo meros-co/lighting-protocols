@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Art-Net 4: Port-Addresses, `ArtDmx`/`ArtNzs`/`ArtSync`, the rate rule,
 //! `ArtPoll`/`ArtPollReply` with multi-port nodes, overlapping addresses,
 //! RDM over Art-Net and `ArtTrigger` — `docs/impl/18-network.md` §5.

@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! **Art-Net 4** packets (Artistic Licence).
 //!
-//! Apache-2.0 and standalone — no dependencies beyond `std`.
+//! AGPL-3.0-only and standalone — no dependencies beyond `std`.
 //!
 //! * [`address`] — 15-bit Port-Addresses: net, sub-net, universe.
 //! * [`dmx`] — `ArtDmx`, `ArtNzs` for other start codes, `ArtSync`, and the

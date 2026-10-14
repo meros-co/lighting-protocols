@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! **ANSI E1.20 (RDM): Remote Device Management on the DMX line.**
 //!
-//! Apache-2.0 and standalone. RDM is consistently underestimated and badly
-//! implemented across the industry; a permissive, tested implementation is a
-//! public good.
+//! AGPL-3.0-only and standalone. RDM is consistently underestimated and badly
+//! implemented across the industry; an open, tested implementation is a public
+//! good.
 //!
 //! # The parts implementations get wrong
 //!

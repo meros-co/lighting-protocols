@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! E1.31 packet construction and parsing.
 //!
 //! The wire format is three nested ACN PDUs. Byte offsets are given throughout

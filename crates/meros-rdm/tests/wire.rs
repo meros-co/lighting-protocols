@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! E1.20 on the wire: the message, the discovery encoding, parameter data, and
 //! the simulated responder the controller is tested against.
 

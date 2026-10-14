@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! RDM UIDs: a 16-bit ESTA manufacturer ID and a 32-bit device number, 48 bits
 //! on the wire, most significant byte first.
 

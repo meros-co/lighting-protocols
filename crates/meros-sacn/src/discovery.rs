@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Universe discovery (E1.31 §8): a source lists, every ten seconds, the
 //! universes it is sending, so a receiver can find them without being told.
 //!

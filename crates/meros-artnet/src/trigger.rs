@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `ArtTrigger`: a remote trigger — a key press, a macro, a show — which a
 //! controller routes to its trigger system.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! MIDI beat clock: `F8` 24 times a quarter note, `FA` start, `FB` continue,
 //! `FC` stop, and `F2` song position in sixteenth notes.
 //!

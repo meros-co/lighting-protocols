@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Parameter IDs from E1.20, and the range manufacturers define their own in.
 //!
 //! E1.37-1, -2 and -7 add dimmer, network and gateway parameters. Those are

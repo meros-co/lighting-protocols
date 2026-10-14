@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! A responder: the device side of E1.20, in software.
 //!
 //! It answers every parameter in 19 §2.3's E1.20 rows, keeps queued messages,

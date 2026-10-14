@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Linear timecode (SMPTE ST 12-1): 80-bit frames, biphase-mark coded as
 //! audio.
 //!

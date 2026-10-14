@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Discovery on the wire (19 §2.2).
 //!
 //! The answer to `DISC_UNIQUE_BRANCH` is **not** an RDM message. Every device

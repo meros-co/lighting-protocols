@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Frame-exact SMPTE timecode (ST 12-1).
 //!
 //! Ten rates: 23.976, 24, 25, 29.97 drop-frame and non-drop, 30, 50, 59.94
