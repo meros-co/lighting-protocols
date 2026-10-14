@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Art-Net 4: Port-Addresses, `ArtDmx`/`ArtNzs`/`ArtSync`, the rate rule,
-//! `ArtPoll`/`ArtPollReply` with multi-port nodes, overlapping addresses and
-//! `ArtTrigger` — `docs/impl/18-network.md` §5.
+//! `ArtPoll`/`ArtPollReply` with multi-port nodes, overlapping addresses,
+//! RDM over Art-Net and `ArtTrigger` — `docs/impl/18-network.md` §5.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -9,6 +9,9 @@ use std::net::Ipv4Addr;
 
 use meros_artnet::dmx::{self, ArtDmx, DmxPacer};
 use meros_artnet::poll::{ArtPoll, ArtPollReply, Node, NodeTable, Port};
+use meros_artnet::rdm::{
+    ArtRdm, ArtTodControl, ArtTodData, ArtTodRequest, TodAssembler, TodCommand, TodResponse, Uid,
+};
 use meros_artnet::trigger::{ArtTrigger, OEM_GENERAL, TriggerKey};
 use meros_artnet::{Packet, PacketError, PortAddress, classify};
 
@@ -453,3 +456,125 @@ fn an_older_reply_describes_every_port() {
     );
 }
 
+fn uid(n: u32) -> Uid {
+    let d = n.to_be_bytes();
+    [0x7F, 0xF0, d[0], d[1], d[2], d[3]]
+}
+
+/// RDM over Art-Net: a controller asks for the devices behind its ports, a
+/// node answers with its table in as many blocks as it takes, the controller
+/// puts it back together, flushes it, and sends RDM messages through.
+#[test]
+fn rdm_over_art_net() {
+    // The request: the Net once, then the low byte of each address.
+    let ports = [pa(1, 2, 3), pa(1, 2, 4)];
+    let req = ArtTodRequest::for_ports(&ports).unwrap();
+    let b = req.encode();
+    assert_eq!((b[8], b[9]), (0x00, 0x80));
+    assert_eq!((b[10], b[11]), (0, 14));
+    assert_eq!((b[21], b[22], b[23]), (1, 0x00, 2), "Net, TodFull, count");
+    assert_eq!(&b[24..], &[0x23, 0x24]);
+    assert_eq!(ArtTodRequest::decode(&b).unwrap(), req);
+    assert_eq!(req.ports().unwrap(), ports);
+    assert_eq!(
+        ArtTodRequest::for_ports(&[pa(1, 0, 0), pa(2, 0, 0)]),
+        None,
+        "one Net per request"
+    );
+    assert_eq!(ArtTodRequest::for_ports(&[pa(0, 0, 0); 33]), None);
+    let mut short = b.clone();
+    short.truncate(25);
+    assert_eq!(ArtTodRequest::decode(&short), Err(PacketError::Invalid));
+
+    // The answer: 250 devices, so two blocks of 200 and 50.
+    let table: Vec<Uid> = (0..250).map(uid).collect();
+    let blocks = ArtTodData::blocks(2, 3, pa(1, 2, 3), &table);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!((blocks[0].uids.len(), blocks[1].uids.len()), (200, 50));
+    let b = blocks[1].encode();
+    assert_eq!((b[8], b[9]), (0x00, 0x81));
+    assert_eq!((b[12], b[13]), (0x01, 2), "RDM version, physical port");
+    assert_eq!(
+        (b[20], b[21], b[22], b[23]),
+        (3, 1, 0x00, 0x23),
+        "BindIndex, Net, TodFull, address"
+    );
+    assert_eq!((b[24], b[25], b[26], b[27]), (0, 250, 1, 50));
+    assert_eq!(&b[28..34], &uid(200));
+    assert_eq!(b.len(), 28 + 50 * 6);
+    assert_eq!(ArtTodData::decode(&b).unwrap(), blocks[1]);
+
+    // Put back together, in whatever order the blocks arrive; a repeated
+    // block counts once.
+    let node = Ipv4Addr::new(2, 0, 0, 10);
+    let mut asm = TodAssembler::default();
+    assert_eq!(asm.heard(node, &blocks[1]), None);
+    assert_eq!(asm.heard(node, &blocks[1]), None);
+    assert_eq!(asm.heard(node, &blocks[0]), Some(table.clone()));
+    // A table that changes size midway starts again.
+    let smaller = ArtTodData::blocks(2, 3, pa(1, 2, 3), &table[..240]);
+    assert_eq!(asm.heard(node, &blocks[0]), None);
+    assert_eq!(asm.heard(node, &smaller[1]), None);
+    assert_eq!(asm.heard(node, &smaller[0]), Some(table[..240].to_vec()));
+    // An empty table is an answer; a refusal is not.
+    let empty = ArtTodData::blocks(1, 1, pa(0, 0, 0), &[]);
+    assert_eq!(asm.heard(node, &empty[0]), Some(Vec::new()));
+    let nak = ArtTodData {
+        response: TodResponse::Nak,
+        ..empty[0].clone()
+    };
+    let back = ArtTodData::decode(&nak.encode()).unwrap();
+    assert_eq!(back.response, TodResponse::Nak);
+    assert_eq!(asm.heard(node, &back), None);
+
+    // Control: flush a port's table.
+    let flush = ArtTodControl {
+        address: pa(1, 2, 3),
+        command: TodCommand::Flush,
+    };
+    let b = flush.encode();
+    assert_eq!(b.len(), ArtTodControl::LEN);
+    assert_eq!((b[9], b[21], b[22], b[23]), (0x82, 1, 0x01, 0x23));
+    assert_eq!(ArtTodControl::decode(&b).unwrap(), flush);
+    let mut bad = b.clone();
+    bad[22] = 9;
+    assert_eq!(ArtTodControl::decode(&bad), Err(PacketError::Invalid));
+
+    // An RDM message, without its start code.
+    let message = vec![0x01, 0x18, 0x7F, 0xF0, 0, 0, 0, 1];
+    let rdm = ArtRdm {
+        address: pa(1, 2, 3),
+        message: message.clone(),
+    };
+    let b = rdm.encode();
+    assert_eq!(
+        (b[9], b[12], b[21], b[22], b[23]),
+        (0x83, 0x01, 1, 0x00, 0x23)
+    );
+    assert_eq!(&b[24..], &message[..]);
+    assert_eq!(ArtRdm::decode(&b).unwrap(), rdm);
+    let mut wrong = b.clone();
+    wrong[12] = 2;
+    assert_eq!(
+        ArtRdm::decode(&wrong),
+        Err(PacketError::Invalid),
+        "not E1.20"
+    );
+    assert_eq!(
+        ArtRdm::decode(&b[..24]),
+        Err(PacketError::Invalid),
+        "no message"
+    );
+
+    // And each is classified.
+    assert!(matches!(classify(&req.encode()), Ok(Packet::TodRequest(_))));
+    assert!(matches!(
+        classify(&blocks[0].encode()),
+        Ok(Packet::TodData(_))
+    ));
+    assert!(matches!(
+        classify(&flush.encode()),
+        Ok(Packet::TodControl(_))
+    ));
+    assert!(matches!(classify(&rdm.encode()), Ok(Packet::Rdm(_))));
+}

@@ -8,11 +8,11 @@
 //!   specification's rate rule.
 //! * [`poll`] — `ArtPoll`, `ArtPollReply` one per logical port with
 //!   `BindIndex`, and the node table that reports overlapping Port-Addresses.
+//! * [`rdm`] — RDM over Art-Net: `ArtTodRequest`, `ArtTodData` with the
+//!   blocks of a big table put back together, `ArtTodControl` and `ArtRdm`.
 //! * [`trigger`] — `ArtTrigger`.
 //! * [`ArtTimeCode`] — timecode.
 //! * [`classify`] — which packet a datagram is.
-//!
-//! `ArtRdm` and `ArtTodRequest` belong with RDM (19).
 //!
 //! Every Art-Net packet starts with the eight-byte ID `Art-Net\0` and a
 //! little-endian opcode; most then carry the protocol version, big-endian.
@@ -20,6 +20,7 @@
 pub mod address;
 pub mod dmx;
 pub mod poll;
+pub mod rdm;
 pub mod trigger;
 mod wire;
 
@@ -209,6 +210,14 @@ pub enum Packet {
     Poll(poll::ArtPoll),
     /// `ArtPollReply`.
     PollReply(Box<poll::ArtPollReply>),
+    /// `ArtTodRequest`.
+    TodRequest(rdm::ArtTodRequest),
+    /// `ArtTodData`.
+    TodData(Box<rdm::ArtTodData>),
+    /// `ArtTodControl`.
+    TodControl(rdm::ArtTodControl),
+    /// `ArtRdm`.
+    Rdm(rdm::ArtRdm),
     /// `ArtTimeCode`.
     TimeCode(ArtTimeCode),
     /// `ArtTrigger`.
@@ -228,6 +237,10 @@ pub fn classify(b: &[u8]) -> Result<Packet, PacketError> {
         dmx::OP_SYNC if dmx::is_sync(b) => Packet::Sync,
         poll::OP_POLL => Packet::Poll(poll::ArtPoll::decode(b)?),
         poll::OP_POLL_REPLY => Packet::PollReply(Box::new(poll::ArtPollReply::decode(b)?)),
+        rdm::OP_TOD_REQUEST => Packet::TodRequest(rdm::ArtTodRequest::decode(b)?),
+        rdm::OP_TOD_DATA => Packet::TodData(Box::new(rdm::ArtTodData::decode(b)?)),
+        rdm::OP_TOD_CONTROL => Packet::TodControl(rdm::ArtTodControl::decode(b)?),
+        rdm::OP_RDM => Packet::Rdm(rdm::ArtRdm::decode(b)?),
         OP_TIME_CODE => Packet::TimeCode(ArtTimeCode::decode(b)?),
         trigger::OP_TRIGGER => Packet::Trigger(trigger::ArtTrigger::decode(b)?),
         op => Packet::Other(op),

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name        = "meros-artnet"
-description = "Art-Net 4 packets. ArtTimeCode so far."
+description = "Art-Net 4 packets: DMX, sync, discovery, RDM, timecode and triggers."
 version.workspace      = true
 edition.workspace      = true
 rust-version.workspace = true
