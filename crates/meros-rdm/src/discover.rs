@@ -15,7 +15,7 @@
 //! range costs one transaction when nothing is new, and a few more to find the
 //! fixture just plugged in. That is what makes background discovery viable.
 //!
-//! Two misbehaviours are caught, not trusted:
+//! Two misbehaviors are caught, not trusted:
 //! * A device that does not mute answers every branch it is in. Once muted
 //!   twice and still answering, it is reported and searched around.
 //! * Two devices sharing a UID answer a mute together; the answer is garbled

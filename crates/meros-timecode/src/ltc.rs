@@ -51,7 +51,7 @@ pub struct LtcFrame {
     pub f: u8,
     /// The drop-frame flag.
     pub drop_frame: bool,
-    /// The colour-frame flag.
+    /// The color-frame flag.
     pub color_frame: bool,
     /// The 32 user bits, first group in the low nibble.
     pub user: u32,
@@ -485,7 +485,7 @@ mod tests {
         }
     }
 
-    /// Synthesised LTC at every rate decodes, at nominal speed, at ±10%, and
+    /// Synthesized LTC at every rate decodes, at nominal speed, at ±10%, and
     /// in reverse; a corrupted frame is rejected.
     #[test]
     fn ph_tc_001_ltc_decode() {

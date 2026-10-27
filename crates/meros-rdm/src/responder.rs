@@ -590,7 +590,7 @@ impl Responder {
 
 /// Many responders on one line.
 ///
-/// A collision is modelled two ways. Discovery answers have no break and are
+/// A collision is modeled two ways. Discovery answers have no break and are
 /// designed to overlap: they are `AND`ed, and almost always fail to decode.
 /// Ordinary responses start with a break, so two never line up bit for bit:
 /// they arrive garbled, even when their bytes are identical — which is how

@@ -647,7 +647,7 @@ fn a_reply_must_answer_the_request() {
 /// fifty devices and a queue of requests. RDM only ever uses the gap after
 /// each frame, less the margin, so every frame goes out on time.
 ///
-/// The hardware-in-the-loop half — the analyser watching a real line — waits
+/// The hardware-in-the-loop half — the analyzer watching a real line — waits
 /// for hardware.
 #[test]
 fn ph_rdm_002_no_dmx_disturbance() {

@@ -55,7 +55,7 @@ impl FrameRate {
         Self::F60,
     ];
 
-    /// Frames per labelled second: 24, 25, 30, 50 or 60.
+    /// Frames per labeled second: 24, 25, 30, 50 or 60.
     #[must_use]
     pub fn nominal(self) -> u32 {
         match self {
@@ -137,7 +137,7 @@ impl FrameRate {
         fps
     }
 
-    /// Frames in a labelled day, 00:00:00:00 to 23:59:59:last.
+    /// Frames in a labeled day, 00:00:00:00 to 23:59:59:last.
     #[must_use]
     pub fn frames_per_day(self) -> u32 {
         self.frames_per_10_minutes() * 6 * 24

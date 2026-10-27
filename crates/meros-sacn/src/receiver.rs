@@ -6,7 +6,7 @@
 //!   that is wrong is a fault worth chasing. Conflating them logs noise.
 //! * **Sequence numbers per source and universe**, compared with wrapping
 //!   arithmetic ([`sequence_accepted`]).
-//! * **Preview data** is ignored unless the receiver is a visualiser.
+//! * **Preview data** is ignored unless the receiver is a visualizer.
 //! * **A terminated stream** ends at once, rather than holding its look for
 //!   the full timeout.
 //! * **Every source is listed** — name, CID, address, priority, universes —
@@ -114,9 +114,9 @@ struct Stream {
 /// The receiver's state.
 #[derive(Clone, Debug)]
 pub struct Receiver {
-    /// Our own CID, to recognise our packets coming back.
+    /// Our own CID, to recognize our packets coming back.
     pub own: Option<Cid>,
-    /// Accept preview data: for a visualiser, never for a live rig.
+    /// Accept preview data: for a visualizer, never for a live rig.
     pub accept_preview: bool,
     /// Seconds before a silent stream is lost.
     pub timeout: f64,

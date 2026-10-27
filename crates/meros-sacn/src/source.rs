@@ -138,7 +138,7 @@ impl Source {
 
     /// Send one universe.
     ///
-    /// `sync_address` of zero means unsynchronised; any other value asks
+    /// `sync_address` of zero means unsynchronized; any other value asks
     /// receivers to hold the data until a matching [`Source::send_sync`].
     ///
     /// # Errors

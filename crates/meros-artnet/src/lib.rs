@@ -68,7 +68,7 @@ impl TimecodeKind {
         })
     }
 
-    /// Frames per labelled second.
+    /// Frames per labeled second.
     #[must_use]
     pub fn nominal(self) -> u8 {
         match self {

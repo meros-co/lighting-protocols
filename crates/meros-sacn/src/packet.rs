@@ -96,7 +96,7 @@ pub struct DataPacket {
     pub source_name: String,
     /// Per-packet priority, 0–200. Zero means "do not use".
     pub priority: u8,
-    /// Sync universe, or zero for unsynchronised.
+    /// Sync universe, or zero for unsynchronized.
     pub sync_address: u16,
     /// Per-universe sequence number.
     pub sequence: u8,
@@ -337,7 +337,7 @@ pub const SEQUENCE_WINDOW: i8 = -20;
 ///
 /// A difference of zero is a duplicate and is rejected. A difference below
 /// [`SEQUENCE_WINDOW`] is old enough to be a straggler and is dropped; anything
-/// between is accepted, which lets a source resynchronise after a gap without
+/// between is accepted, which lets a source resynchronize after a gap without
 /// waiting out a timeout.
 #[must_use]
 pub fn sequence_accepted(incoming: u8, last: u8) -> bool {
@@ -351,8 +351,8 @@ pub fn sequence_accepted(incoming: u8, last: u8) -> bool {
     // restarted or was away long enough that resyncing beats waiting out a
     // timeout. Collapsing them into a single range test would hide that.
     let newer = diff > 0;
-    let resynchronising = diff < SEQUENCE_WINDOW;
-    newer || resynchronising
+    let resynchronizing = diff < SEQUENCE_WINDOW;
+    newer || resynchronizing
 }
 
 // ---------------------------------------------------------------------------
@@ -577,7 +577,7 @@ mod tests {
         // long enough that waiting out a timeout would be worse than resyncing.
         assert!(
             sequence_accepted(100, 200),
-            "a large jump backwards resynchronises"
+            "a large jump backwards resynchronizes"
         );
         assert!(!sequence_accepted(190, 200), "a small one does not");
     }

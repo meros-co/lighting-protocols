@@ -65,7 +65,7 @@ fn classification_comes_first() {
     ));
     assert_eq!((rx.not_sacn, rx.malformed), (2, 2));
 
-    // Our own packets, looped back, are recognised as ours.
+    // Our own packets, looped back, are recognized as ours.
     rx.own = Some(cid(9));
     assert_eq!(
         rx.datagram(0.0, ip(9), &packet(9, 1, 0, 0).encode()),
@@ -107,7 +107,7 @@ fn sequence_numbers_per_stream() {
     assert_eq!(s.dropped, 2);
 }
 
-/// Preview data is for visualisers; a terminated stream ends at once.
+/// Preview data is for visualizers; a terminated stream ends at once.
 #[test]
 fn preview_and_termination() {
     let mut rx = Receiver::default();
