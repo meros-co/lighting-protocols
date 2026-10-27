@@ -234,6 +234,76 @@ impl LtcEncoder {
     }
 }
 
+impl LtcEncoder {
+    /// Silence up to sample `sample`, where the next word then starts: a
+    /// sender's gap after a stop or a locate.
+    pub fn silence_until(&mut self, sample: u64, out: &mut Vec<f32>) {
+        // Bounded: up to the sample asked for.
+        while self.next < sample {
+            out.push(0.0);
+            self.next += 1;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let at = sample as f64;
+        self.cursor = self.cursor.max(at);
+    }
+}
+
+/// Sends LTC for a run of frames, each placed at the sample its time falls
+/// on (14 §3): the frame boundary aligned to the tick that crosses it.
+///
+/// The first frame sets where sample zero is. Running, words follow one
+/// another on the encoder's own fractional clock, so a long run never
+/// drifts; a frame that would start more than half a bit late — after a stop
+/// or a locate — is preceded by silence up to its time. Above 30 fps a word
+/// carries a pair, and the second frame of each pair is not sent.
+#[derive(Clone, Debug)]
+pub struct LtcSender {
+    encoder: LtcEncoder,
+    sample_rate: f64,
+    origin: Option<f64>,
+}
+
+impl LtcSender {
+    /// A sender at a sample rate and peak level.
+    #[must_use]
+    pub fn new(sample_rate: f64, amplitude: f32) -> Self {
+        Self {
+            encoder: LtcEncoder::new(sample_rate, amplitude),
+            sample_rate,
+            origin: None,
+        }
+    }
+
+    /// The time of sample zero, once the first frame has set it.
+    #[must_use]
+    pub fn origin(&self) -> Option<f64> {
+        self.origin
+    }
+
+    /// Samples written so far.
+    #[must_use]
+    pub fn samples(&self) -> u64 {
+        self.encoder.samples()
+    }
+
+    /// The samples up to and through one frame starting at time `at`.
+    pub fn frame(&mut self, tc: Timecode, at: f64, out: &mut Vec<f32>) {
+        if !tc.frames().is_multiple_of(tc.rate.per_carried_frame()) {
+            return;
+        }
+        let origin = *self.origin.get_or_insert(at);
+        let target = (at - origin) * self.sample_rate;
+        let half_bit = self.sample_rate / (tc.rate.carried().fps() * 160.0);
+        if target - self.encoder.cursor > half_bit {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            self.encoder.silence_until(target.round() as u64, out);
+            self.encoder.cursor = target;
+        }
+        self.encoder.frame(LtcFrame::of(tc), tc.rate, out);
+    }
+}
+
 /// Which way the source is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -592,6 +662,46 @@ mod tests {
 
     /// Generated LTC decodes back identically, and an hour of it is exactly an
     /// hour of samples — no drift.
+    /// `PH-TC-002`: frames sent at their times decode back in order, each word
+    /// ending where the next frame starts, and a gap after a locate is
+    /// silence up to the new frame's time.
+    #[test]
+    fn ltc_out_is_placed_at_its_time() {
+        let rate = FrameRate::F25;
+        let start = Timecode::new(2, 0, 0, 0, rate).unwrap();
+        let mut sender = LtcSender::new(SR, 0.5);
+        let mut out = Vec::new();
+        let t0 = 7.25;
+        for i in 0..50 {
+            sender.frame(start.add_frames(i), t0 + i as f64 / 25.0, &mut out);
+        }
+        assert_eq!(sender.origin(), Some(t0));
+        let got = LtcDecoder::new(SR).feed(&out);
+        assert!(got.len() >= 45, "{}", got.len());
+        for d in &got {
+            let tc = d.frame.timecode(rate).unwrap();
+            let end = f64::from(tc.frames() - start.frames() + 1) / 25.0 * SR;
+            assert!((d.at as f64 - end).abs() <= 2.0, "{tc}: {} vs {end}", d.at);
+        }
+        // A locate an hour on, a second later: silence, then the new frame
+        // where its time falls.
+        let later = start.add_frames(25 * 3600);
+        let at = t0 + 50.0 / 25.0 + 1.0;
+        let before = out.len();
+        sender.frame(later, at, &mut out);
+        let silence = out[before..].iter().take_while(|s| **s == 0.0).count();
+        assert!((silence as f64 - SR).abs() <= 1.0, "{silence}");
+        // Above 30 fps, one word a pair.
+        let mut fifty = LtcSender::new(SR, 0.5);
+        let mut words = Vec::new();
+        let f50 = Timecode::new(0, 0, 1, 0, FrameRate::F50).unwrap();
+        for i in 0..20 {
+            fifty.frame(f50.add_frames(i), i as f64 / 50.0, &mut words);
+        }
+        let per_word = SR / 25.0;
+        assert!((words.len() as f64 - 10.0 * per_word).abs() <= 1.0);
+    }
+
     #[test]
     fn ph_tc_002_generation() {
         let rate = FrameRate::F2997Df;

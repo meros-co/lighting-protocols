@@ -67,6 +67,52 @@ pub fn full_frame(tc: Timecode) -> [u8; 10] {
     ]
 }
 
+/// Sends MTC for a run of frames, each at its own time (14 §3).
+///
+/// A locate is a full frame. Running, each pair of frames carries the eight
+/// quarter frames of the first of them, a quarter of a frame apart — so a
+/// follower, adding the two frames the pieces took, is on time. Above 30 fps
+/// the label is the carried pair, and the second frame of each pair is not
+/// sent.
+#[derive(Clone, Debug, Default)]
+pub struct MtcSender {
+    /// The timecode whose pieces are going out, after its first four.
+    group: Option<Timecode>,
+}
+
+impl MtcSender {
+    /// A sender, waiting for its first frame.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The messages for one frame starting at time `at`, each with the time
+    /// to send it.
+    pub fn frame(&mut self, tc: Timecode, at: f64, locate: bool, out: &mut Vec<(f64, Vec<u8>)>) {
+        if locate {
+            out.push((at, full_frame(tc).to_vec()));
+            self.group = None;
+            return;
+        }
+        if !tc.frames().is_multiple_of(tc.rate.per_carried_frame()) {
+            return;
+        }
+        let quarter = 1.0 / (tc.rate.carried().fps() * 4.0);
+        let (from, pieces) = match self.group.take() {
+            None => {
+                self.group = Some(tc);
+                (0, quarter_frames(tc))
+            }
+            Some(g) => (4, quarter_frames(g)),
+        };
+        for (i, msg) in pieces.iter().skip(from).take(4).enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            out.push((at + i as f64 * quarter, msg.to_vec()));
+        }
+    }
+}
+
 /// What the decoder found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MtcEvent {
@@ -179,9 +225,64 @@ impl MtcDecoder {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// `PH-TC-002`: what the sender sends decodes back to the frames it was
+    /// given, on time — a quarter frame apart, a time every two frames — and a
+    /// locate is a full frame.
+    #[test]
+    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+    fn mtc_out_decodes_back() {
+        for rate in [
+            FrameRate::F25,
+            FrameRate::F2997Df,
+            FrameRate::F30,
+            FrameRate::F50,
+        ] {
+            let start = Timecode::new(1, 9, 59, 0, rate).unwrap();
+            let step = 1.0 / rate.fps();
+            let mut sender = MtcSender::new();
+            let mut out = Vec::new();
+            sender.frame(start, 0.0, true, &mut out);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].1, full_frame(start).to_vec());
+            for i in 1..=40 {
+                sender.frame(start.add_frames(i), i as f64 * step, false, &mut out);
+            }
+            let mut dec = MtcDecoder::new();
+            let mut times = Vec::new();
+            for (at, msg) in &out {
+                for b in msg {
+                    match dec.feed(*b) {
+                        Some(MtcEvent::Running { tc, reverse }) => {
+                            assert!(!reverse);
+                            times.push((*at, tc));
+                        }
+                        Some(MtcEvent::Locate(tc)) => assert_eq!(tc, start.carried()),
+                        None => {}
+                    }
+                }
+            }
+            assert!(times.len() >= 8, "{rate:?}: {}", times.len());
+            for (at, tc) in &times {
+                // The last piece goes out three quarters of a carried frame
+                // after the second frame of its pair starts; the time it
+                // reports is the frame after that pair.
+                let carried = 1.0 / rate.carried().fps();
+                let now = at + carried / 4.0;
+                let expected = tc.carried().seconds();
+                assert!(
+                    (now - (expected - start.carried().seconds())).abs() < 1e-6,
+                    "{rate:?}: {tc} at {at}"
+                );
+            }
+            let mut spacing = out.windows(2).skip(1).map(|w| w[1].0 - w[0].0);
+            let quarter = 1.0 / (rate.carried().fps() * 4.0);
+            assert!(spacing.all(|d| (d - quarter).abs() < 1e-9), "{rate:?}");
+        }
+    }
 
     #[test]
     fn quarter_frames_round_trip_and_add_two_frames() {
