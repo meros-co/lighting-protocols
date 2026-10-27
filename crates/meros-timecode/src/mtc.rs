@@ -11,7 +11,7 @@ use crate::{FrameRate, Timecode};
 
 /// The rate code MTC carries in the hour byte. MTC has four: 23.976 goes as
 /// 24, 29.97 non-drop as 30, and rates above 30 as their carried rate.
-fn rate_code(rate: FrameRate) -> u8 {
+pub(crate) fn rate_code(rate: FrameRate) -> u8 {
     match rate.carried() {
         FrameRate::F25 => 1,
         FrameRate::F2997Df => 2,
@@ -20,7 +20,7 @@ fn rate_code(rate: FrameRate) -> u8 {
     }
 }
 
-fn rate_of(code: u8) -> FrameRate {
+pub(crate) fn rate_of(code: u8) -> FrameRate {
     match code & 3 {
         0 => FrameRate::F24,
         1 => FrameRate::F25,

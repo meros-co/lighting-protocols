@@ -13,6 +13,7 @@
 //!   samples with direction and speed, and polarity checking.
 //! * [`mtc`] — MIDI Time Code quarter-frame and full-frame messages.
 //! * [`clock`] — MIDI beat clock: tempo, start/stop/continue, song position.
+//! * [`mmc`] — MIDI Machine Control: a recorder's or a DAW's transport.
 //!
 //! What a show *does* with timecode — firing events, reconciling on a seek,
 //! free-wheeling through a dropout — is not here. This crate is types and
@@ -20,6 +21,7 @@
 
 pub mod clock;
 pub mod ltc;
+pub mod mmc;
 pub mod mtc;
 mod timecode;
 
