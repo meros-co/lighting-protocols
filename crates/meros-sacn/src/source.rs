@@ -183,6 +183,23 @@ impl Source {
         self.send_bytes(sync_address, &packet.encode())
     }
 
+    /// List the universes this source sends (§8): one discovery packet a
+    /// page, to the discovery universe. A source sends it every
+    /// [`crate::discovery::INTERVAL`] seconds.
+    ///
+    /// # Errors
+    ///
+    /// [`SacnError::Io`] if a send fails.
+    pub fn send_discovery(&self, universes: &[u16]) -> Result<()> {
+        let mut list: Vec<u16> = universes.iter().copied().filter(|u| is_valid_universe(*u)).collect();
+        list.sort_unstable();
+        list.dedup();
+        for page in crate::discovery::pages(self.cid, &self.name, &list) {
+            self.send_bytes(crate::discovery::DISCOVERY_UNIVERSE, &page.encode())?;
+        }
+        Ok(())
+    }
+
     /// Announce that a universe's stream has ended.
     ///
     /// Three terminated packets are sent, as the standard advises: a receiver

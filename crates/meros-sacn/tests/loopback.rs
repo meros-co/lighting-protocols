@@ -174,3 +174,23 @@ fn a_partial_universe_is_read_back_at_its_own_length() {
         assert!(back.slots.iter().all(|v| *v == 0xAB));
     }
 }
+
+/// Universe discovery (E1.31 §8): the universes a source sends, listed in
+/// order on the discovery universe, under its name.
+#[test]
+fn a_source_lists_its_universes() {
+    let (rx, port) = receiver();
+    let mut src = Source::bind(Ipv4Addr::LOCALHOST, Cid::from_bytes([3u8; 16]), "Console")
+        .expect("bind")
+        .with_port(port);
+    src.set_destination(
+        meros_sacn::discovery::DISCOVERY_UNIVERSE,
+        Destination::Unicast(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+    );
+    src.send_discovery(&[12, 3, 3, 0, 700]).expect("send");
+    let mut buf = [0u8; 1500];
+    let (n, _) = rx.recv_from(&mut buf).expect("should receive");
+    let p = meros_sacn::discovery::DiscoveryPacket::decode(&buf[..n]).expect("should decode");
+    assert_eq!(p.universes, [3, 12, 700], "in order, once each, the reserved 0 left out");
+    assert_eq!((p.source_name.as_str(), p.page, p.last_page), ("Console", 0, 0));
+}
