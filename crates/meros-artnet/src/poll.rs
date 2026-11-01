@@ -31,6 +31,11 @@ pub const POLL_REPLY_LEN: usize = 239;
 /// The most ports one `ArtPollReply` describes.
 pub const PORTS_PER_REPLY: usize = 4;
 
+/// `ArtPollReply` style: a node.
+pub const STYLE_NODE: u8 = 0x00;
+/// `ArtPollReply` style: a lighting console.
+pub const STYLE_CONTROLLER: u8 = 0x01;
+
 /// `ArtPoll` flag: send `ArtPollReply` whenever the node's state changes.
 pub const POLL_REPLY_ON_CHANGE: u8 = 0b0000_0010;
 
@@ -139,6 +144,13 @@ impl ArtPollReply {
     /// must share them.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
+        self.encode_as(STYLE_NODE)
+    }
+
+    /// Encode, saying what kind of device sends it: [`STYLE_NODE`] or
+    /// [`STYLE_CONTROLLER`].
+    #[must_use]
+    pub fn encode_as(&self, style: u8) -> Vec<u8> {
         let ports = self.ports.get(..PORTS_PER_REPLY).unwrap_or(&self.ports);
         let first = ports.first().map(|p| p.address);
         let mut b = Vec::with_capacity(POLL_REPLY_LEN);
@@ -178,7 +190,7 @@ impl ArtPollReply {
         }));
         b.extend_from_slice(&[0, 0, 0]); // AcnPriority, SwMacro, SwRemote
         b.extend_from_slice(&[0, 0, 0]); // Spare
-        b.push(0); // Style: StNode
+        b.push(style);
         b.extend_from_slice(&self.mac);
         b.extend_from_slice(&self.bind_ip.octets());
         b.push(self.bind_index);
