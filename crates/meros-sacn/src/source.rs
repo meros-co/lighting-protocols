@@ -191,7 +191,11 @@ impl Source {
     ///
     /// [`SacnError::Io`] if a send fails.
     pub fn send_discovery(&self, universes: &[u16]) -> Result<()> {
-        let mut list: Vec<u16> = universes.iter().copied().filter(|u| is_valid_universe(*u)).collect();
+        let mut list: Vec<u16> = universes
+            .iter()
+            .copied()
+            .filter(|u| is_valid_universe(*u))
+            .collect();
         list.sort_unstable();
         list.dedup();
         for page in crate::discovery::pages(self.cid, &self.name, &list) {

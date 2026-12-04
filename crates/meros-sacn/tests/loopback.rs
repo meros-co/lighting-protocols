@@ -191,6 +191,13 @@ fn a_source_lists_its_universes() {
     let mut buf = [0u8; 1500];
     let (n, _) = rx.recv_from(&mut buf).expect("should receive");
     let p = meros_sacn::discovery::DiscoveryPacket::decode(&buf[..n]).expect("should decode");
-    assert_eq!(p.universes, [3, 12, 700], "in order, once each, the reserved 0 left out");
-    assert_eq!((p.source_name.as_str(), p.page, p.last_page), ("Console", 0, 0));
+    assert_eq!(
+        p.universes,
+        [3, 12, 700],
+        "in order, once each, the reserved 0 left out"
+    );
+    assert_eq!(
+        (p.source_name.as_str(), p.page, p.last_page),
+        ("Console", 0, 0)
+    );
 }
