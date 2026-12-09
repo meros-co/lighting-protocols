@@ -805,4 +805,54 @@ mod tests {
         assert!(noisy.feed(&tone).is_empty());
         assert!(noisy.health.undecodable());
     }
+
+    /// 23.976 is laid out as 24 — no drop flag — and only its period differs;
+    /// 30 drop-frame sets the drop flag in bit 10 at exactly 30 frames a
+    /// second. Each encodes and decodes to the labels it was given.
+    #[test]
+    fn twenty_three_976_and_thirty_drop_frame_on_the_wire() {
+        let film = Timecode::new(1, 2, 3, 4, FrameRate::F23976).unwrap();
+        let same = Timecode::new(1, 2, 3, 4, FrameRate::F24).unwrap();
+        assert_eq!(
+            LtcFrame::of(film).bits(film.rate),
+            LtcFrame::of(same).bits(same.rate)
+        );
+        assert_eq!(LtcFrame::of(film).bits(film.rate)[10], 0, "no drop flag");
+        let df = Timecode::new(0, 1, 0, 2, FrameRate::F30Df).unwrap();
+        assert_eq!(LtcFrame::of(df).bits(df.rate)[10], 1, "the drop flag");
+        for (start, fps) in [
+            (
+                Timecode::new(0, 0, 59, 10, FrameRate::F23976),
+                24_000.0 / 1001.0,
+            ),
+            (Timecode::new(0, 0, 59, 10, FrameRate::F30Df), 30.0),
+        ] {
+            let start = start.unwrap();
+            let tcs = frames(start, 40);
+            let got = LtcDecoder::new(SR).feed(&encode(start.rate, &tcs, SR));
+            assert!(got.len() >= 38, "{:?}: {}", start.rate, got.len());
+            let decoded: Vec<Timecode> = got
+                .iter()
+                .map(|d| d.frame.timecode(start.rate).unwrap())
+                .collect();
+            let offset = tcs.iter().position(|t| *t == decoded[0]).unwrap();
+            assert_eq!(
+                decoded,
+                tcs[offset..offset + decoded.len()],
+                "{:?}",
+                start.rate
+            );
+            assert_eq!(got.iter().all(|d| d.frame.drop_frame), start.rate.is_drop());
+            // The encoder keeps exact time: the frames take as many samples
+            // as they last at the rate, to the sample.
+            let audio = encode(start.rate, &tcs, SR);
+            let want = 40.0 * SR / fps;
+            assert!(
+                (audio.len() as f64 - want).abs() <= 1.0,
+                "{:?}: {} samples for {want}",
+                start.rate,
+                audio.len()
+            );
+        }
+    }
 }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Frame-exact SMPTE timecode (ST 12-1).
 //!
-//! Ten rates: 23.976, 24, 25, 29.97 drop-frame and non-drop, 30, 50, 59.94
-//! drop-frame and non-drop, and 60. Drop-frame at 59.94 drops four labels a
-//! minute where 29.97 drops two, on the same minutes.
+//! Eleven rates: 23.976, 24, 25, 29.97 drop-frame and non-drop, 30
+//! non-drop and drop-frame, 50, 59.94 drop-frame and non-drop, and 60.
+//! Drop-frame at 59.94 drops four labels a minute where 29.97 and 30 drop
+//! two, on the same minutes.
 //!
 //! **Rates above 30 travel at half rate.** LTC and MTC count frames to 29 at
 //! most, so 50, 59.94 and 60 go out as 25, 29.97 and 30, one word for each
@@ -29,6 +30,9 @@ pub enum FrameRate {
     F2997Nd,
     /// 30 fps.
     F30,
+    /// 30 fps drop-frame: 29.97's drop-frame labels at exactly 30 frames a
+    /// second, so the labels run 3.6 s an hour ahead of the clock.
+    F30Df,
     /// 50 fps — PAL high frame rate.
     F50,
     /// 59.94 fps drop-frame: labels matching the wall clock, four dropped a
@@ -42,13 +46,14 @@ pub enum FrameRate {
 
 impl FrameRate {
     /// Every rate.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::F23976,
         Self::F24,
         Self::F25,
         Self::F2997Df,
         Self::F2997Nd,
         Self::F30,
+        Self::F30Df,
         Self::F50,
         Self::F5994Df,
         Self::F5994Nd,
@@ -61,17 +66,17 @@ impl FrameRate {
         match self {
             Self::F23976 | Self::F24 => 24,
             Self::F25 => 25,
-            Self::F2997Df | Self::F2997Nd | Self::F30 => 30,
+            Self::F2997Df | Self::F2997Nd | Self::F30 | Self::F30Df => 30,
             Self::F50 => 50,
             Self::F5994Df | Self::F5994Nd | Self::F60 => 60,
         }
     }
 
     /// Whether labels skip the first frames of most minutes: 00 and 01 at
-    /// 29.97, 00 to 03 at 59.94.
+    /// 29.97 and 30, 00 to 03 at 59.94.
     #[must_use]
     pub fn is_drop(self) -> bool {
-        matches!(self, Self::F2997Df | Self::F5994Df)
+        matches!(self, Self::F2997Df | Self::F30Df | Self::F5994Df)
     }
 
     /// Labels dropped at the start of each minute not divisible by ten.
@@ -101,7 +106,7 @@ impl FrameRate {
             Self::F24 => (24, 1),
             Self::F25 => (25, 1),
             Self::F2997Df | Self::F2997Nd => (30_000, 1001),
-            Self::F30 => (30, 1),
+            Self::F30 | Self::F30Df => (30, 1),
             Self::F50 => (50, 1),
             Self::F5994Df | Self::F5994Nd => (60_000, 1001),
             Self::F60 => (60, 1),
@@ -170,8 +175,8 @@ pub struct Timecode {
 pub enum TimecodeError {
     /// A field is out of range for the rate.
     OutOfRange,
-    /// A drop-frame label that does not exist: frames 00 and 01 of a minute
-    /// not divisible by ten.
+    /// A drop-frame label that does not exist: frames 00 and 01 (00 to 03 at
+    /// 59.94) of a minute not divisible by ten.
     Dropped,
     /// Not `hh:mm:ss:ff`.
     Syntax,
@@ -443,6 +448,71 @@ mod tests {
             Err(TimecodeError::OutOfRange),
             "a carried frame is below 30"
         );
+    }
+
+    /// 23.976: every frame of an hour round-trips, its labels advancing
+    /// exactly as 24's do, while an hour of them takes 3.6 s longer.
+    #[test]
+    fn twenty_three_976_labels_like_24_and_runs_slower() {
+        let (slow, film) = (FrameRate::F23976, FrameRate::F24);
+        let hour = 24 * 3600;
+        for n in 0..hour {
+            let tc = Timecode::from_frames(u64::from(n), slow);
+            assert_eq!(tc.frames(), n, "{tc}");
+            let at_24 = Timecode::from_frames(u64::from(n), film);
+            assert_eq!(
+                (tc.h, tc.m, tc.s, tc.f),
+                (at_24.h, at_24.m, at_24.s, at_24.f)
+            );
+        }
+        let tc = |m, s, f| Timecode::new(0, m, s, f, slow).unwrap();
+        assert_eq!(tc(0, 59, 23).add_frames(1), tc(1, 0, 0), "nothing dropped");
+        assert!(!slow.is_drop());
+        let one_hour = |rate| Timecode::new(1, 0, 0, 0, rate).unwrap().seconds();
+        assert!((one_hour(film) - 3600.0).abs() < 1e-9);
+        assert!((one_hour(slow) - one_hour(film) - 3.6).abs() < 1e-9);
+        let t = Timecode::new(1, 2, 3, 4, slow).unwrap();
+        assert_eq!(t.to_string(), "01:02:03:04");
+        assert_eq!(Timecode::parse("01:02:03:04", slow), Ok(t));
+    }
+
+    /// 30 drop-frame: 29.97's labels, dropped on the same minutes, at exactly
+    /// 30 frames a second.
+    #[test]
+    fn thirty_drop_frame() {
+        let rate = FrameRate::F30Df;
+        let hour = 17_982 * 6;
+        assert_eq!(rate.frames_per_day(), hour * 24);
+        let mut previous: Option<Timecode> = None;
+        for n in 0..hour {
+            let tc = Timecode::from_frames(u64::from(n), rate);
+            assert_eq!(tc.frames(), n, "{tc}");
+            assert!(Timecode::new(tc.h, tc.m, tc.s, tc.f, rate).is_ok(), "{tc}");
+            let df = Timecode::from_frames(u64::from(n), FrameRate::F2997Df);
+            assert_eq!((tc.h, tc.m, tc.s, tc.f), (df.h, df.m, df.s, df.f));
+            if let Some(p) = previous {
+                assert!(tc > p, "{p} then {tc}");
+            }
+            previous = Some(tc);
+        }
+        let tc = |m, s, f| Timecode::new(0, m, s, f, rate).unwrap();
+        assert_eq!(
+            tc(0, 59, 29).add_frames(1),
+            tc(1, 0, 2),
+            "minute 1 drops 00 and 01"
+        );
+        assert_eq!(
+            tc(9, 59, 29).add_frames(1),
+            tc(10, 0, 0),
+            "minute 10 does not"
+        );
+        assert_eq!(Timecode::new(0, 1, 0, 1, rate), Err(TimecodeError::Dropped));
+        assert_eq!(tc(1, 0, 2).to_string(), "00:01:00;02");
+        assert_eq!(Timecode::parse("00:01:00;02", rate), Ok(tc(1, 0, 2)));
+        assert!(rate.is_drop() && rate.fps().to_bits() == 30.0_f64.to_bits());
+        // An hour of labels is 107 892 frames, at exactly 30 a second.
+        let one_hour = Timecode::new(1, 0, 0, 0, rate).unwrap().seconds();
+        assert!((one_hour - 3596.4).abs() < 1e-9, "{one_hour}");
     }
 
     #[test]
