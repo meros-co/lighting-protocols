@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version      = "0.1.0"
+edition      = "2024"
+rust-version = "1.90"
+authors      = ["Meros Inc."]
+repository   = "https://github.com/meros-co/lighting-protocols"
+license      = "MIT"
+publish      = false
+
+[workspace.lints.rust]
+missing_docs               = "warn"
+unsafe_code                = "forbid"
+unused_qualifications      = "warn"
+
+# No panicking paths in library code. Tests are exempt via #[allow] at the
+# module level.
+[workspace.lints.clippy]
+unwrap_used                = "deny"
+expect_used                = "deny"
+indexing_slicing           = "deny"
+panic                      = "deny"
+float_cmp                  = "deny"
+pedantic                   = { level = "warn", priority = -1 }
+module_name_repetitions    = "allow"
+must_use_candidate         = "allow"
+# Clippy's form, `assert_eq!(x, [] as [T; 0])`, says less than
+# `assert!(x.is_empty())` and needs the element type spelled out.
+assert_is_empty            = "allow"

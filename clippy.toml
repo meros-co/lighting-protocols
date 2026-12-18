@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+#
+# Determinism: the same input gives the same bytes on every platform.
+
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "hash iteration order varies per process; use BTreeMap" },
+    { path = "std::collections::HashSet", reason = "hash iteration order varies per process; use BTreeSet" },
+]
+
+disallowed-methods = [
+    { path = "f64::mul_add", reason = "FMA exists on some targets and not others and changes the last bit" },
+    { path = "f32::mul_add", reason = "FMA exists on some targets and not others and changes the last bit" },
+]
