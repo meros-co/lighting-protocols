@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! The packets that carry DMX: `ArtDmx`, `ArtNzs` for other start codes, and
 //! `ArtSync` to release a frame on every port at once.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! Receiving sACN: classification, sequence tracking, preview, termination,
 //! per-slot priority, sync, universe discovery and the source table —
 //! `docs/impl/18-network.md` §3, §10.

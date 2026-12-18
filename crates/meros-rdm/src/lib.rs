@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! **ANSI E1.20 (RDM): Remote Device Management on the DMX line.**
 //!
-//! AGPL-3.0-only and standalone. RDM is consistently underestimated and badly
+//! MIT and standalone. RDM is consistently underestimated and badly
 //! implemented across the industry; an open, tested implementation is a public
 //! good.
 //!

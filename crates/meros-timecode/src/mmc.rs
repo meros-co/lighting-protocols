@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! MIDI Machine Control (MIDI 1.0, RP-013): a recorder's or a DAW's
 //! transport, as universal real-time `SysEx`, `F0 7F <device> 06 <command>
 //! F7`. Locate carries a timecode in the MTC full-frame layout, its rate in

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! Parameter data: what the common parameters carry, both ways.
 //!
 //! Every field is big-endian. Text is ASCII, up to 32 bytes, and may be padded

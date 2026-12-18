@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! Receiving sACN, without a socket: datagrams in, classified results out.
 //!
 //! * **Classification first.** A datagram without the ACN identifier is

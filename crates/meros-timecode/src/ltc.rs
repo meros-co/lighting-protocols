@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! Linear timecode (SMPTE ST 12-1): 80-bit frames, biphase-mark coded as
 //! audio.
 //!

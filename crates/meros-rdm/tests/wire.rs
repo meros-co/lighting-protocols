@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! E1.20 on the wire: the message, the discovery encoding, parameter data, and
 //! the simulated responder the controller is tested against.
 

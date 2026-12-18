@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! MIDI Time Code (MIDI 1.0, MTC).
 //!
 //! Running time travels as **quarter-frame** messages, `F1 0nnn dddd`: eight

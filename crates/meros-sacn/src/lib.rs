@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! **ANSI E1.31 (sACN): streaming DMX over IP.**
 //!
-//! AGPL-3.0-only and standalone — no dependencies beyond `std`. sACN is a public
+//! MIT and standalone — no dependencies beyond `std`. sACN is a public
 //! standard, and wide adoption of a correct implementation removes
 //! interoperability failures that everyone otherwise works around privately.
 //!

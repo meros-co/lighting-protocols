@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! Transmitting sACN.
 //!
 //! A [`Source`] owns a socket and the per-universe sequence counters, and knows

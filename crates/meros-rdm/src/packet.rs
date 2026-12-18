@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! The E1.20 message: a 24-byte header, up to 231 bytes of parameter data, and
 //! a 16-bit additive checksum.
 //!

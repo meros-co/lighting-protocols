@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! Real packets over a real socket.
 //!
 //! Unicast to loopback rather than multicast: multicast delivery depends on the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! The header every Art-Net packet shares, and reading it back.
 
 use crate::{ID, PROTOCOL_VERSION, PacketError};

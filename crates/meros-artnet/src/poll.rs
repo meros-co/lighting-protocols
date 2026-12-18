@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! Discovery: `ArtPoll` and `ArtPollReply`, and the table a controller builds
 //! from the replies.
 //!

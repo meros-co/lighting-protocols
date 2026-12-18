@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! Frame-exact SMPTE timecode (ST 12-1).
 //!
 //! Eleven rates: 23.976, 24, 25, 29.97 drop-frame and non-drop, 30

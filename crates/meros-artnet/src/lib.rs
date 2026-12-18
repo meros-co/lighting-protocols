@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! **Art-Net 4** packets (Artistic Licence).
 //!
-//! AGPL-3.0-only and standalone — no dependencies beyond `std`.
+//! MIT and standalone — no dependencies beyond `std`.
 //!
 //! * [`address`] — 15-bit Port-Addresses: net, sub-net, universe.
 //! * [`dmx`] — `ArtDmx`, `ArtNzs` for other start codes, `ArtSync`, and the

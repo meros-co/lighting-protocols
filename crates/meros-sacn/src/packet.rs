@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! E1.31 packet construction and parsing.
 //!
 //! The wire format is three nested ACN PDUs. Byte offsets are given throughout

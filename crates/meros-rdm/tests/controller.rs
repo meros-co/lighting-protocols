@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 //! The controller against simulated lines: discovery, parameters, queued
 //! messages, sub-devices and the time budget (`PH-RDM-001`, `PH-RDM-002`).
 

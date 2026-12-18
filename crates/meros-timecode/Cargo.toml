@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 [package]
 name        = "meros-timecode"
 description = "SMPTE timecode, LTC encode and decode, MIDI Time Code and MIDI clock."
@@ -7,7 +7,7 @@ edition.workspace      = true
 rust-version.workspace = true
 authors.workspace      = true
 repository.workspace   = true
-license                = "AGPL-3.0-only"
+license.workspace      = true
 publish.workspace      = true
 
 [dependencies]

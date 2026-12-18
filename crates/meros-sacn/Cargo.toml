@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 [package]
 name        = "meros-sacn"
 description = "ANSI E1.31 (sACN): streaming DMX over IP. Send, receive, sync and discovery."
@@ -7,7 +7,7 @@ edition.workspace      = true
 rust-version.workspace = true
 authors.workspace      = true
 repository.workspace   = true
-license                = "AGPL-3.0-only"
+license.workspace      = true
 publish.workspace      = true
 
 [dependencies]
