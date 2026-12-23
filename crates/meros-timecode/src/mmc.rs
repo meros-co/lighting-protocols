@@ -103,7 +103,7 @@ pub fn decode(bytes: &[u8]) -> Option<(u8, MmcCommand)> {
 mod tests {
     use super::*;
 
-    /// `PH-TC-009`: every command goes out as MMC and comes back; Locate
+    /// Every command goes out as MMC and comes back; Locate
     /// carries its time and rate.
     #[test]
     fn mmc_round_trips() {

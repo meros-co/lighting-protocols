@@ -168,7 +168,7 @@ impl Source {
         self.send_bytes(universe, &packet.encode())
     }
 
-    /// Tell receivers to release everything held for a sync universe (§4).
+    /// Tell receivers to release everything held for a sync universe.
     ///
     /// # Errors
     ///
@@ -183,7 +183,7 @@ impl Source {
         self.send_bytes(sync_address, &packet.encode())
     }
 
-    /// List the universes this source sends (§8): one discovery packet a
+    /// List the universes this source sends (E1.31 §8): one discovery packet a
     /// page, to the discovery universe. A source sends it every
     /// [`crate::discovery::INTERVAL`] seconds.
     ///

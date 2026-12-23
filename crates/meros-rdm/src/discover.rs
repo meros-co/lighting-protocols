@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Discovery (19 §2.2): a binary search of the UID space, one transaction at
+//! Discovery: a binary search of the UID space, one transaction at
 //! a time, so the controller can fit it into the gaps between DMX frames.
 //!
 //! ```text

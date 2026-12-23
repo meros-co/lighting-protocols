@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The controller (19 §2, `PH-RDM-001`, `PH-RDM-002`): requests, discovery
-//! and the time budget, one line at a time.
+//! The controller: requests, discovery and the time budget, one line at a
+//! time.
 //!
 //! Each tick the controller is given the frame period and how long the DMX
 //! frame took, and fills what is left with transactions, in this order:

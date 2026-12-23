@@ -68,7 +68,7 @@ pub fn full_frame(tc: Timecode) -> [u8; 10] {
     ]
 }
 
-/// Sends MTC for a run of frames, each at its own time (14 §3).
+/// Sends MTC for a run of frames, each at its own time.
 ///
 /// A locate is a full frame. Running, each pair of frames carries the eight
 /// quarter frames of the first of them, a quarter of a frame apart — so a
@@ -230,7 +230,7 @@ impl MtcDecoder {
 mod tests {
     use super::*;
 
-    /// `PH-TC-002`: what the sender sends decodes back to the frames it was
+    /// What the sender sends decodes back to the frames it was
     /// given, on time — a quarter frame apart, a time every two frames — and a
     /// locate is a full frame.
     #[test]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The time budget (19 §2.1, `PH-RDM-002`): **RDM must never disturb DMX.**
+//! The time budget: **RDM must never disturb DMX.**
 //!
 //! RDM is sent only in the gap after a DMX frame, less a safety margin. A
 //! transaction is started only if its worst case fits in what is left of the

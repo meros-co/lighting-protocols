@@ -171,7 +171,7 @@ fn polarity_bit(rate: FrameRate) -> usize {
     }
 }
 
-/// Generates LTC audio (14 §3).
+/// Generates LTC audio.
 ///
 /// Bit edges are placed on a fractional clock that never resets, so an hour
 /// of 29.97 generates exactly as many samples as an hour of 29.97 takes — no
@@ -250,7 +250,7 @@ impl LtcEncoder {
 }
 
 /// Sends LTC for a run of frames, each placed at the sample its time falls
-/// on (14 §3): the frame boundary aligned to the tick that crosses it.
+/// on: the frame boundary aligned to the tick that crosses it.
 ///
 /// The first frame sets where sample zero is. Running, words follow one
 /// another on the encoder's own fractional clock, so a long run never
@@ -357,7 +357,7 @@ pub struct DecodeHealth {
 }
 
 impl DecodeHealth {
-    /// "Signal present but undecodable" as distinct from "no signal" (14 §10) —
+    /// "Signal present but undecodable" as distinct from "no signal" —
     /// different problems with different fixes.
     #[must_use]
     pub fn undecodable(&self) -> bool {
@@ -365,7 +365,7 @@ impl DecodeHealth {
     }
 }
 
-/// Decodes LTC audio (14 §2.1).
+/// Decodes LTC audio.
 ///
 /// 1. High-pass at 100 Hz, then measure zero-crossing intervals, interpolated
 ///    to a fraction of a sample.
@@ -558,7 +558,7 @@ mod tests {
     /// Synthesized LTC at every rate decodes, at nominal speed, at ±10%, and
     /// in reverse; a corrupted frame is rejected.
     #[test]
-    fn ph_tc_001_ltc_decode() {
+    fn ltc_decodes_at_any_speed_either_way() {
         for rate in FrameRate::ALL {
             let start = Timecode::new(10, 9, 59, 20, rate).unwrap();
             let tcs = frames(start, 20);
@@ -662,7 +662,7 @@ mod tests {
 
     /// Generated LTC decodes back identically, and an hour of it is exactly an
     /// hour of samples — no drift.
-    /// `PH-TC-002`: frames sent at their times decode back in order, each word
+    /// Frames sent at their times decode back in order, each word
     /// ending where the next frame starts, and a gap after a locate is
     /// silence up to the new frame's time.
     #[test]
@@ -703,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn ph_tc_002_generation() {
+    fn an_hour_is_generated_without_drift() {
         let rate = FrameRate::F2997Df;
         let mut enc = LtcEncoder::new(8_000.0, 0.5);
         let mut scratch = Vec::new();

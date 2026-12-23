@@ -151,7 +151,7 @@ impl FrameRate {
 
 /// A timecode label at a rate.
 ///
-/// **Frame-exact, never a float** (14 §1): 29.97 drop-frame is not
+/// **Frame-exact, never a float**: 29.97 drop-frame is not
 /// representable in decimal seconds without accumulating error over an hour.
 /// Ordering is by label within a rate.
 #[derive(
@@ -255,7 +255,7 @@ impl Timecode {
         Self::from_frames(u64::try_from(n).unwrap_or(0), self.rate)
     }
 
-    /// The same instant at another rate (14 §10): **exact** when the rates are
+    /// The same instant at another rate: **exact** when the rates are
     /// an integer ratio of each other, the nearest frame otherwise.
     #[must_use]
     pub fn convert(self, to: FrameRate) -> Self {
@@ -330,7 +330,7 @@ mod tests {
     /// Every frame of an hour round-trips at 29.97 DF, minute 10 included —
     /// the standard place implementations go wrong.
     #[test]
-    fn ph_tc_001_drop_frame_exact() {
+    fn drop_frame_is_exact() {
         let rate = FrameRate::F2997Df;
         let hour = 17_982 * 6;
         let mut previous: Option<Timecode> = None;

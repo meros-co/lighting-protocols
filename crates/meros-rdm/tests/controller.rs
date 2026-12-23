@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The controller against simulated lines: discovery, parameters, queued
-//! messages, sub-devices and the time budget (`PH-RDM-001`, `PH-RDM-002`).
+//! messages, sub-devices and the time budget.
 
 #![allow(
     clippy::unwrap_used,
@@ -59,7 +59,7 @@ fn uids(line: &SimLine) -> std::collections::BTreeSet<RdmUid> {
 }
 
 #[test]
-fn ph_rdm_001_discovery() {
+fn discovery_finds_every_device() {
     let mut responders = rig(200, 7);
     responders[57].mutes = false;
     let stubborn = responders[57].uid;
@@ -149,7 +149,7 @@ fn branch_of(p: &Packet) -> (u64, u64) {
     (lo.to_u64(), hi.to_u64())
 }
 
-/// §8, step by step: a collision that decodes with a valid checksum is caught
+/// Step by step: a collision that decodes with a valid checksum is caught
 /// by the range check, and one naming a device that does not exist by the
 /// mute nobody answers. Either way the branch is split, lower half first.
 #[test]
@@ -212,7 +212,7 @@ fn collisions_that_decode_are_not_believed() {
     assert!(c.discovery.conflicts.is_empty());
 }
 
-/// §8: two devices sharing a UID are reported as a conflict.
+/// Two devices sharing a UID are reported as a conflict.
 #[test]
 fn a_shared_uid_is_a_conflict() {
     let mut responders = rig(10, 5);
@@ -293,7 +293,7 @@ fn ack(outcome: &Outcome) -> &[u8] {
 }
 
 #[test]
-fn ph_rdm_001_pid_coverage() {
+fn every_parameter_is_covered() {
     let uid = RdmUid::new(0x4150, 1);
     let mut r = Responder::new(uid, "Spot");
     let fan = ParameterDescription {
@@ -438,7 +438,7 @@ fn ph_rdm_001_pid_coverage() {
 }
 
 #[test]
-fn ph_rdm_001_queued_and_subdevices() {
+fn queued_messages_and_sub_devices() {
     let uid = RdmUid::new(0x4150, 1);
     let mut r = Responder::new(uid, "Rack");
     for n in 1..=12 {
@@ -566,7 +566,7 @@ fn a_deferred_answer_is_asked_for_again_when_due() {
     assert_eq!(c.pending(), 0);
 }
 
-/// §8: a device disappearing: timeouts, counted; absent after three in a
+/// A device disappearing: timeouts, counted; absent after three in a
 /// row, never deleted; one answer brings it back.
 #[test]
 fn a_device_that_stops_answering_is_marked_absent() {
@@ -643,14 +643,14 @@ fn a_reply_must_answer_the_request() {
     assert!(matches!(c.take_completed()[0].outcome, Outcome::Ack(_)));
 }
 
-/// `PH-RDM-002`, simulated: a full universe at 20 Hz with Burst discovery of
+/// Simulated: a full universe at 20 Hz with Burst discovery of
 /// fifty devices and a queue of requests. RDM only ever uses the gap after
 /// each frame, less the margin, so every frame goes out on time.
 ///
 /// The hardware-in-the-loop half — the analyzer watching a real line — waits
 /// for hardware.
 #[test]
-fn ph_rdm_002_no_dmx_disturbance() {
+fn dmx_is_never_disturbed() {
     let mut line = SimLine::new(rig(50, 11));
     let mut c = controller(BudgetMode::Burst);
     c.discovery.full();
@@ -692,7 +692,7 @@ fn ph_rdm_002_no_dmx_disturbance() {
 }
 
 #[test]
-fn ph_rdm_002_budget_modes() {
+fn budget_modes_limit_the_rate() {
     // Each mode holds its rate over ten seconds of plenty of work and a
     // generous gap: a small universe at 5 Hz.
     let rate = |mode| {

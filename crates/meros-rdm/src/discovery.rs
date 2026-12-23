@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Discovery on the wire (19 §2.2).
+//! Discovery on the wire.
 //!
 //! The answer to `DISC_UNIQUE_BRANCH` is **not** an RDM message. Every device
 //! in the branch answers at once with no break, so the answer is built to

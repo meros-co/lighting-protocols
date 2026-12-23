@@ -334,7 +334,7 @@ fn rich(uid: RdmUid) -> Responder {
     r
 }
 
-/// Every E1.20 parameter in 19 §2.3 is answered by the responder. GET for
+/// Every E1.20 parameter a controller supports is answered by the responder. GET for
 /// everything that can be read; SET-only parameters refuse GET properly.
 #[test]
 fn every_required_parameter_is_answered() {

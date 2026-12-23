@@ -261,7 +261,7 @@ impl DataPacket {
     }
 }
 
-/// A synchronization packet (§4).
+/// A synchronization packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyncPacket {
     /// Sender identity.
@@ -324,7 +324,7 @@ impl SyncPacket {
 // Sequence numbers
 // ---------------------------------------------------------------------------
 
-/// How far out of order a packet may be before it is dropped (§3).
+/// How far out of order a packet may be before it is dropped (E1.31 §6.7.2).
 pub const SEQUENCE_WINDOW: i8 = -20;
 
 /// Whether an incoming sequence number should be accepted.
@@ -553,7 +553,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Sequence numbers — §3, normative
+    // Sequence numbers — normative
     // -----------------------------------------------------------------------
 
     #[test]

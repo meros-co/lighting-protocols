@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Art-Net 4: Port-Addresses, `ArtDmx`/`ArtNzs`/`ArtSync`, the rate rule,
 //! `ArtPoll`/`ArtPollReply` with multi-port nodes, overlapping addresses,
-//! RDM over Art-Net and `ArtTrigger` — `docs/impl/18-network.md` §5.
+//! RDM over Art-Net and `ArtTrigger`.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 

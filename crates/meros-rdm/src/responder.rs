@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! A responder: the device side of E1.20, in software.
 //!
-//! It answers every parameter in 19 §2.3's E1.20 rows, keeps queued messages,
+//! It answers every E1.20 parameter a controller supports, keeps queued messages,
 //! sub-devices and manufacturer parameters, and splits long answers with
 //! `ACK_OVERFLOW`. It can also misbehave the ways real devices do: refuse to
 //! mute, answer `ACK_TIMER`, vanish. [`SimLine`] puts many on one line, and is
