@@ -14,17 +14,28 @@
 //!
 //! A device that fails three transactions in a row is marked absent, never
 //! forgotten; one answer brings it back.
+//!
+//! A device that always has more to say, or always asks for more time, cannot
+//! hold a request or the line: an answer is [`MAX_EXCHANGES`] exchanges at
+//! most, and no wait is longer than [`MAX_WAIT`].
 
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::budget::{Kind, RdmBudget, RdmTiming};
 use crate::discover::Discovery;
-use crate::packet::{CommandClass, NackReason, Packet, ROOT, ResponseType};
+use crate::packet::{ALL_SUB_DEVICES, CommandClass, NackReason, Packet, ROOT, ResponseType};
 use crate::pid;
 use crate::uid::RdmUid;
 
 /// Failures in a row that mark a device absent.
 pub const ABSENT_AFTER: u32 = 3;
+
+/// The most exchanges one request takes, its overflowed pieces and its waits
+/// together, before it is given up as [`Outcome::Corrupt`].
+pub const MAX_EXCHANGES: u32 = 16;
+
+/// The longest an `ACK_TIMER` is waited out, in seconds.
+pub const MAX_WAIT: f64 = 5.0;
 
 /// One exchange on the line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,7 +110,8 @@ pub enum Outcome {
     Nack(NackReason),
     /// No answer.
     Timeout,
-    /// An answer that could not be read, or was not an answer to this.
+    /// An answer that could not be read, was not an answer to this, or never
+    /// ended.
     Corrupt,
     /// A broadcast: sent, and never answered.
     Sent,
@@ -142,6 +154,7 @@ pub struct TickReport {
 struct Job {
     request: Request,
     collected: Vec<u8>,
+    exchanges: u32,
 }
 
 /// Where the next transaction comes from.
@@ -200,6 +213,7 @@ impl Controller {
         self.queue.push_back(Job {
             request,
             collected: Vec::new(),
+            exchanges: 0,
         });
     }
 
@@ -325,15 +339,23 @@ impl Controller {
     }
 
     /// Read a reply as the answer to `sent`, or `None`.
+    ///
+    /// A queued message answers something asked earlier: its parameter,
+    /// sub-device and whether it answers a GET or a SET are its own. A request
+    /// to every sub-device may be answered in the name of any.
     fn answer_to(sent: &Packet, reply: &[u8]) -> Option<Packet> {
         let p = Packet::decode(reply).ok()?;
-        let pid_matches = p.pid == sent.pid || sent.pid == pid::QUEUED_MESSAGE;
+        let queued = sent.pid == pid::QUEUED_MESSAGE;
+        let class_matches = p.command_class == sent.command_class.response()
+            || (queued && p.command_class == CommandClass::SetResponse);
+        let sub_device_matches =
+            queued || sent.sub_device == ALL_SUB_DEVICES || p.sub_device == sent.sub_device;
         (p.source == sent.destination
             && p.destination == sent.source
             && p.transaction == sent.transaction
-            && p.sub_device == sent.sub_device
-            && p.command_class == sent.command_class.response()
-            && pid_matches)
+            && sub_device_matches
+            && class_matches
+            && (queued || p.pid == sent.pid))
             .then_some(p)
     }
 
@@ -379,7 +401,13 @@ impl Controller {
                 }
                 Some(Some(p)) => {
                     self.answered(to, p.message_count);
+                    job.exchanges += 1;
                     match p.response_type() {
+                        Some(ResponseType::AckOverflow | ResponseType::AckTimer)
+                            if job.exchanges >= MAX_EXCHANGES =>
+                        {
+                            Outcome::Corrupt
+                        }
                         Some(ResponseType::Ack) => {
                             job.collected.extend(p.data);
                             Outcome::Ack(job.collected)
@@ -394,7 +422,8 @@ impl Controller {
                                 &[hi, lo, ..] => u16::from_be_bytes([hi, lo]),
                                 _ => 0,
                             };
-                            self.deferred.push((now + f64::from(tenths) / 10.0, job));
+                            let wait = (f64::from(tenths) / 10.0).min(MAX_WAIT);
+                            self.deferred.push((now + wait, job));
                             return;
                         }
                         Some(ResponseType::Nack) => {

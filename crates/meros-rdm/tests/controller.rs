@@ -17,7 +17,7 @@ use meros_rdm::params::{DataType, DeviceInfo, ParamValue, ParameterDescription, 
 use meros_rdm::responder::SubDevice;
 use meros_rdm::{
     CommandClass, Completed, Controller, Discovery, NackReason, Outcome, Packet, RdmLine, RdmUid,
-    Request, Responder, SimLine, pid,
+    Request, Responder, ResponseType, SimLine, pid,
 };
 
 const US: f64 = 1e-6;
@@ -184,11 +184,7 @@ fn collisions_that_decode_are_not_believed() {
     let real = RdmUid::from_u64(7);
     d.answer(Some(&encode_response(real, 7)));
     let impostor = Packet::request(CommandClass::Discovery, RdmUid::MIN, pid::DISC_MUTE, vec![])
-        .reply(
-            RdmUid::from_u64(8),
-            meros_rdm::ResponseType::Ack,
-            vec![0, 0],
-        );
+        .reply(RdmUid::from_u64(8), ResponseType::Ack, vec![0, 0]);
     d.answer(Some(&impostor.encode()));
     assert!(d.conflicts.contains(&real));
 
@@ -905,4 +901,137 @@ fn a_simulated_line_takes_as_long_as_the_bytes() {
     // command, timed as one.
     let odd = Packet::request(CommandClass::Get, uid, pid::DISC_UNIQUE_BRANCH, vec![]);
     assert_eq!(Kind::of(&odd), Kind::Command);
+}
+
+/// A line whose devices answer as a function says.
+struct Answers<F: FnMut(&Packet) -> Packet>(F);
+
+impl<F: FnMut(&Packet) -> Packet> RdmLine for Answers<F> {
+    fn transact(&mut self, request: &[u8]) -> Exchange {
+        let reply = (self.0)(&Packet::decode(request).unwrap());
+        Exchange {
+            reply: Some(reply.encode()),
+            took_us: 1_000,
+        }
+    }
+}
+
+/// A device whose answer never ends is given up on, and does not keep the
+/// line from the others.
+#[test]
+fn an_answer_that_never_ends_is_given_up() {
+    let (bad, good) = (RdmUid::new(0x4150, 1), RdmUid::new(0x4150, 2));
+    let mut c = controller(BudgetMode::Burst);
+    c.submit(Request::get(1, bad, pid::DEVICE_LABEL, vec![]));
+    c.submit(Request::get(2, good, pid::DEVICE_LABEL, vec![]));
+    let mut asked = 0;
+    let mut line = Answers(|r: &Packet| {
+        if r.destination == good {
+            return r.reply(good, ResponseType::Ack, b"Good".to_vec());
+        }
+        asked += 1;
+        r.reply(bad, ResponseType::AckOverflow, vec![b'x'; 200])
+    });
+    for t in 0..10 {
+        c.tick(f64::from(t), 1_000_000, 0, &mut line);
+    }
+    let done = c.take_completed();
+    assert_eq!(done.len(), 2, "both finished");
+    assert_eq!(done[0].outcome, Outcome::Corrupt);
+    assert_eq!(done[1].outcome, Outcome::Ack(b"Good".to_vec()));
+    assert_eq!(asked, 16);
+}
+
+/// A device that asks for more time is asked again within seconds whatever
+/// it says, and not for ever.
+#[test]
+fn a_wait_is_capped_and_so_is_their_number() {
+    let uid = RdmUid::new(0x4150, 1);
+    // It says 6 553 seconds, and is ready after two.
+    let mut c = controller(BudgetMode::Burst);
+    c.submit(Request::get(1, uid, pid::DEVICE_LABEL, vec![]));
+    let mut asked = 0;
+    let mut line = Answers(|r: &Packet| {
+        asked += 1;
+        if asked == 1 {
+            r.reply(uid, ResponseType::AckTimer, vec![0xFF, 0xFF])
+        } else {
+            r.reply(uid, ResponseType::Ack, b"Slow".to_vec())
+        }
+    });
+    c.tick(0.0, 1_000_000, 0, &mut line);
+    c.tick(4.9, 1_000_000, 0, &mut line);
+    assert_eq!(c.pending(), 1, "it is given five seconds");
+    c.tick(5.0, 1_000_000, 0, &mut line);
+    assert_eq!(
+        c.take_completed()[0].outcome,
+        Outcome::Ack(b"Slow".to_vec())
+    );
+
+    // One that only ever asks for more time.
+    let mut c = controller(BudgetMode::Burst);
+    c.submit(Request::get(1, uid, pid::DEVICE_LABEL, vec![]));
+    let mut line = Answers(|r: &Packet| r.reply(uid, ResponseType::AckTimer, vec![0, 1]));
+    for t in 0..60 {
+        c.tick(f64::from(t), 1_000_000, 0, &mut line);
+    }
+    assert_eq!(c.take_completed()[0].outcome, Outcome::Corrupt);
+    assert_eq!(c.pending(), 0);
+}
+
+/// A queued message is an answer to something asked before, so it may answer
+/// a SET, and be about a sub-device. Everything else about it is checked.
+#[test]
+fn queued_messages_may_answer_a_set_or_a_sub_device() {
+    let uid = RdmUid::new(0x4150, 1);
+    let queued = |change: fn(&mut Packet)| {
+        let mut c = controller(BudgetMode::Burst);
+        c.submit(Request::get(1, uid, pid::DEVICE_LABEL, vec![]));
+        let mut line = Answers(|r: &Packet| {
+            let mut p = r.reply(uid, ResponseType::Ack, vec![]);
+            if r.pid == pid::QUEUED_MESSAGE {
+                p.pid = pid::DMX_START_ADDRESS;
+                change(&mut p);
+            } else {
+                p.message_count = 1;
+            }
+            p
+        });
+        c.tick(0.0, 1_000_000, 0, &mut line);
+        (c.take_messages(), c.health(uid).comms_errors)
+    };
+    let (messages, errors) = queued(|p| p.command_class = CommandClass::SetResponse);
+    assert_eq!((messages.len(), errors), (1, 0), "answers a SET");
+    assert_eq!(messages[0].1.command_class, CommandClass::SetResponse);
+    let (messages, errors) = queued(|p| p.sub_device = 3);
+    assert_eq!((messages.len(), errors), (1, 0), "about a sub-device");
+    assert_eq!(messages[0].1.sub_device, 3);
+    for lie in [
+        (|p| p.source = RdmUid::new(0x4150, 2)) as fn(&mut Packet),
+        |p| p.destination = RdmUid::new(0x7FF0, 2),
+        |p| p.transaction ^= 1,
+        |p| p.command_class = CommandClass::Get,
+    ] {
+        let (messages, errors) = queued(lie);
+        assert_eq!((messages.len(), errors), (0, 1));
+    }
+}
+
+/// A SET to every sub-device is answered by the device, which may name the
+/// root or a sub-device rather than "all".
+#[test]
+fn a_set_to_all_sub_devices_is_answered_by_any() {
+    let uid = RdmUid::new(0x4150, 1);
+    let mut c = controller(BudgetMode::Burst);
+    c.submit(Request {
+        sub_device: ALL_SUB_DEVICES,
+        ..Request::set(1, uid, pid::IDENTIFY_DEVICE, vec![1])
+    });
+    let mut line = Answers(|r: &Packet| {
+        let mut p = r.reply(uid, ResponseType::Ack, vec![]);
+        p.sub_device = 0;
+        p
+    });
+    c.tick(0.0, 1_000_000, 0, &mut line);
+    assert_eq!(c.take_completed()[0].outcome, Outcome::Ack(vec![]));
 }
