@@ -5,14 +5,20 @@
 //! Each tick the controller is given the frame period and how long the DMX
 //! frame took, and fills what is left with transactions, in this order:
 //!
-//! 1. the rest of an answer that overflowed, so the pieces are not interleaved;
+//! 1. the rest of an answer that overflowed, so the pieces are not interleaved,
+//!    and a request whose reply was lost;
 //! 2. queued messages, whenever a device says it has some — before other work,
 //!    or status changes are lost — up to [`MAX_MESSAGES`] of one device's;
 //! 3. requests whose `ACK_TIMER` has run out;
 //! 4. requests, in the order submitted;
 //! 5. discovery.
 //!
-//! A device that fails three transactions in a row is marked absent, never
+//! A lost or garbled reply is asked for again, up to [`MAX_TRIES`] times in
+//! all, where asking twice does no harm: a GET that reads, and the few SETs
+//! that only set a value. A request that acts, and the collecting of messages
+//! a device hands over once, go once.
+//!
+//! A device that fails three requests in a row is marked absent, never
 //! forgotten; one answer brings it back.
 //!
 //! A device that always has more to say, or always asks for more time, cannot
@@ -32,7 +38,11 @@ use crate::uid::RdmUid;
 /// Failures in a row that mark a device absent.
 pub const ABSENT_AFTER: u32 = 3;
 
-/// The most exchanges one request takes, its overflowed pieces and its waits
+/// The most times a request is sent before its lost or garbled reply is a
+/// failure. A device already absent is tried once.
+pub const MAX_TRIES: u32 = 3;
+
+/// The most exchanges one try takes, its overflowed pieces and its waits
 /// together, before it is given up as [`Outcome::Corrupt`].
 pub const MAX_EXCHANGES: u32 = 16;
 
@@ -118,7 +128,7 @@ pub enum Outcome {
     Ack(Vec<u8>),
     /// Refused.
     Nack(NackReason),
-    /// No answer.
+    /// No answer, on the last try if it was tried again.
     Timeout,
     /// An answer that could not be read, was not an answer to this, or never
     /// ended.
@@ -139,9 +149,9 @@ pub struct Completed {
 /// How a device is answering.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Health {
-    /// Failed transactions, ever.
+    /// Failed requests, ever: one each, however often it was tried.
     pub comms_errors: u32,
-    /// Failed transactions in a row.
+    /// Failed requests in a row.
     pub consecutive: u32,
     /// Not answering: three failures in a row.
     pub absent: bool,
@@ -165,6 +175,30 @@ struct Job {
     request: Request,
     collected: Vec<u8>,
     exchanges: u32,
+    /// Replies lost so far.
+    lost: u32,
+    /// The answer now arriving may be the rest of one whose start was lost:
+    /// let it finish, then ask from the start.
+    stale: bool,
+}
+
+impl Request {
+    /// Whether sending this twice is the same as sending it once.
+    fn repeatable(&self) -> bool {
+        match self.class {
+            // A device hands each of these over once: asking again gets the
+            // next, and hides that one was lost.
+            CommandClass::Get => !matches!(self.pid, pid::QUEUED_MESSAGE | pid::STATUS_MESSAGES),
+            CommandClass::Set => matches!(
+                self.pid,
+                pid::IDENTIFY_DEVICE
+                    | pid::DMX_START_ADDRESS
+                    | pid::DEVICE_LABEL
+                    | pid::DMX_PERSONALITY
+            ),
+            _ => false,
+        }
+    }
 }
 
 /// Where the next transaction comes from.
@@ -230,6 +264,8 @@ impl Controller {
             request,
             collected: Vec::new(),
             exchanges: 0,
+            lost: 0,
+            stale: false,
         });
     }
 
@@ -439,21 +475,49 @@ impl Controller {
         }
     }
 
+    /// Ask again after a lost reply, at once and before anything else, or give
+    /// the job back to fail.
+    ///
+    /// A device sends a long answer piece by piece, each time it is asked, so
+    /// after a lost piece it goes on with the next. That holds for a lost
+    /// first piece too, which nothing yet marks as one. So whatever a GET
+    /// brings after a loss is let run to its end and dropped, and the answer
+    /// is then asked for from its start.
+    fn again(&mut self, mut job: Job) -> Option<Job> {
+        job.lost += 1;
+        let absent = self.health(job.request.to).absent;
+        if absent || job.lost >= MAX_TRIES || !job.request.repeatable() {
+            return Some(job);
+        }
+        job.stale = job.request.class == CommandClass::Get;
+        job.collected.clear();
+        job.exchanges = 0;
+        self.overflow = Some(job);
+        None
+    }
+
     fn finish(&mut self, mut job: Job, sent: &Packet, reply: Option<&[u8]>, now: f64) {
         let to = job.request.to;
         let outcome = if to.is_broadcast() {
             Outcome::Sent
         } else {
-            match reply.map(|r| Self::answer_to(sent, r)) {
+            let answer = reply.and_then(|r| Self::answer_to(sent, r));
+            if answer.is_none() {
+                match self.again(job) {
+                    Some(back) => job = back,
+                    None => return,
+                }
+            }
+            match answer {
                 None => {
                     self.failed(to);
-                    Outcome::Timeout
+                    if reply.is_none() {
+                        Outcome::Timeout
+                    } else {
+                        Outcome::Corrupt
+                    }
                 }
-                Some(None) => {
-                    self.failed(to);
-                    Outcome::Corrupt
-                }
-                Some(Some(p)) => {
+                Some(p) => {
                     self.answered(to, p.message_count, 0);
                     job.exchanges += 1;
                     match p.response_type() {
@@ -461,6 +525,13 @@ impl Controller {
                             if job.exchanges >= MAX_EXCHANGES =>
                         {
                             Outcome::Corrupt
+                        }
+                        Some(ResponseType::Ack) if job.stale => {
+                            job.stale = false;
+                            job.collected.clear();
+                            job.exchanges = 0;
+                            self.overflow = Some(job);
+                            return;
                         }
                         Some(ResponseType::Ack) => {
                             job.collected.extend(p.data);

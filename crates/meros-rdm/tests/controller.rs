@@ -1136,3 +1136,168 @@ fn the_rest_is_fetched_however_busy_the_line_is() {
     assert!(c.pending() > 50, "the line never caught up");
     assert_eq!(messages, 20);
 }
+
+/// A simulated line that loses or garbles the replies it is told to, counted
+/// from the first exchange, and keeps what was asked.
+struct Lossy {
+    line: SimLine,
+    lose: fn(usize) -> bool,
+    garble: bool,
+    asked: Vec<(CommandClass, u16)>,
+}
+
+impl RdmLine for Lossy {
+    fn transact(&mut self, request: &[u8]) -> Exchange {
+        let p = Packet::decode(request).unwrap();
+        self.asked.push((p.command_class, p.pid));
+        let mut e = self.line.transact(request);
+        if (self.lose)(self.asked.len()) {
+            e.reply = e.reply.filter(|_| self.garble).map(|mut b| {
+                b[20] ^= 0xFF;
+                b
+            });
+        }
+        e
+    }
+}
+
+/// One request to `device` over such a line: how it ended, the failures
+/// counted, and what was asked.
+fn over_lossy(
+    device: Responder,
+    request: Request,
+    garble: bool,
+    lose: fn(usize) -> bool,
+) -> (Outcome, u32, Vec<(CommandClass, u16)>) {
+    let uid = device.uid;
+    let mut c = controller(BudgetMode::Burst);
+    c.submit(request);
+    let mut line = Lossy {
+        line: SimLine::new(vec![device]),
+        lose,
+        garble,
+        asked: Vec::new(),
+    };
+    for t in 0..3 {
+        c.tick(f64::from(t), 1_000_000, 0, &mut line);
+    }
+    let done = c.take_completed();
+    assert_eq!((done.len(), c.pending()), (1, 0));
+    (
+        done[0].outcome.clone(),
+        c.health(uid).comms_errors,
+        line.asked,
+    )
+}
+
+/// A reply lost or garbled once or twice is asked for again, and what comes
+/// back is the answer. Three in a row is one failure.
+#[test]
+fn a_lost_reply_is_asked_for_again() {
+    let uid = RdmUid::new(0x4150, 1);
+    let ask = || Request::get(1, uid, pid::DEVICE_MODEL_DESCRIPTION, vec![]);
+    for garble in [false, true] {
+        for lose in [(|n| n == 1) as fn(usize) -> bool, |n| n <= 2] {
+            let got = over_lossy(Responder::new(uid, "Spot"), ask(), garble, lose);
+            assert_eq!(got.0, Outcome::Ack(b"Spot".to_vec()));
+            assert_eq!(got.1, 0, "nothing failed");
+        }
+        let got = over_lossy(Responder::new(uid, "Spot"), ask(), garble, |_| true);
+        let gave_up = if garble {
+            Outcome::Corrupt
+        } else {
+            Outcome::Timeout
+        };
+        assert_eq!((got.0, got.1, got.2.len()), (gave_up, 1, 3));
+    }
+}
+
+/// A long answer that loses a piece, whichever it is, comes back whole or
+/// not at all: never with a hole that nobody notices. The first is the one
+/// that hides, since nothing yet says the answer is long.
+#[test]
+fn a_long_answer_with_a_lost_piece_comes_back_whole() {
+    let uid = RdmUid::new(0x4150, 1);
+    let long: Vec<u8> = (0..600_u32)
+        .map(|i| u8::try_from(i * 7 % 251).unwrap())
+        .collect();
+    let device = || {
+        let mut r = Responder::new(uid, "Spot");
+        r.values.insert(0x8001, long.clone());
+        r
+    };
+    let ask = || Request::get(1, uid, 0x8001, vec![]);
+    for garble in [false, true] {
+        for lose in [
+            (|n| n == 1) as fn(usize) -> bool,
+            |n| n == 2,
+            |n| n == 3,
+            |n| n == 1 || n == 2,
+            |n| n == 1 || n == 4,
+            |n| n == 3 || n == 5,
+        ] {
+            let got = over_lossy(device(), ask(), garble, lose);
+            assert_eq!((got.0, got.1), (Outcome::Ack(long.clone()), 0));
+        }
+    }
+}
+
+/// Setting a value twice sets it once. Doing something twice does it twice:
+/// a reset, or a manufacturer's own parameter, is sent once whatever
+/// happens to its reply.
+#[test]
+fn only_settings_are_set_again() {
+    let uid = RdmUid::new(0x4150, 1);
+    for (pid, data, sent) in [
+        (pid::IDENTIFY_DEVICE, vec![1], 3),
+        (pid::DMX_START_ADDRESS, vec![0, 9], 3),
+        (pid::DEVICE_LABEL, b"Left".to_vec(), 3),
+        (pid::DMX_PERSONALITY, vec![1], 3),
+        (pid::RESET_DEVICE, vec![1], 1),
+        (pid::LAMP_STATE, vec![1], 1),
+        (0x8001, vec![1], 1),
+    ] {
+        let set = Request::set(1, uid, pid, data);
+        let got = over_lossy(Responder::new(uid, "Spot"), set, false, |_| true);
+        assert_eq!(got.0, Outcome::Timeout);
+        assert_eq!(got.2, vec![(CommandClass::Set, pid); sent]);
+    }
+}
+
+/// A device already absent gets one try, so it does not take three times
+/// the line time of one that is there.
+#[test]
+fn an_absent_device_is_tried_once() {
+    let uid = RdmUid::new(0x4150, 1);
+    let mut c = controller(BudgetMode::Burst);
+    let mut line = SimLine::new(vec![Responder::new(uid, "Spot")]);
+    line.responder(uid).unwrap().present = false;
+    let mut spent = Vec::new();
+    for t in 0..5 {
+        c.submit(Request::get(1, uid, pid::DEVICE_INFO, vec![]));
+        spent.push(c.tick(f64::from(t), 1_000_000, 0, &mut line).transactions);
+    }
+    assert_eq!(spent, [3, 3, 3, 1, 1]);
+    assert_eq!(c.health(uid).comms_errors, 5);
+}
+
+/// Queued and status messages are handed over once, so asking again would
+/// get the next ones and hide the loss. The first request here is repeated;
+/// the collecting is not.
+#[test]
+fn message_collection_is_never_repeated() {
+    let uid = RdmUid::new(0x4150, 1);
+    let mut device = Responder::new(uid, "Spot");
+    device.queued.push_back((pid::LAMP_STATE, vec![2]));
+    let info = Request::get(1, uid, pid::DEVICE_INFO, vec![]);
+    let (outcome, errors, asked) = over_lossy(device, info, false, |n| n == 2);
+    assert!(matches!(outcome, Outcome::Ack(_)));
+    assert_eq!(errors, 1);
+    let queued = (CommandClass::Get, pid::QUEUED_MESSAGE);
+    assert_eq!(asked.iter().filter(|a| **a == queued).count(), 1);
+    for pid in [pid::QUEUED_MESSAGE, pid::STATUS_MESSAGES] {
+        let get = Request::get(1, uid, pid, vec![2]);
+        let got = over_lossy(Responder::new(uid, "Spot"), get, false, |_| true);
+        assert_eq!((got.0, got.2.len()), (Outcome::Timeout, 1));
+    }
+}
