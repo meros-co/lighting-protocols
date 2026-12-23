@@ -30,6 +30,13 @@ pub(crate) fn rate_of(code: u8) -> FrameRate {
     }
 }
 
+/// The time in the four bytes `hr mn sc fr` that full frames and MIDI Machine
+/// Control share. The bits above each field are flags or reserved.
+pub(crate) fn time_of(hr: u8, mn: u8, sc: u8, fr: u8) -> Option<Timecode> {
+    let rate = rate_of(hr >> 5);
+    Timecode::new(hr & 0x1F, mn & 0x3F, sc & 0x3F, fr & 0x1F, rate).ok()
+}
+
 /// The eight quarter-frame messages for a timecode, in forward order.
 ///
 /// MTC has no code for 29.97 non-drop; it is sent as 30. Above 30 fps the
@@ -136,9 +143,9 @@ pub enum MtcEvent {
 #[derive(Clone, Debug, Default)]
 pub struct MtcDecoder {
     pieces: [u8; 8],
+    /// Which pieces of this run have arrived, one bit each.
     seen: u8,
     last: Option<u8>,
-    reverse: bool,
     status: Option<u8>,
     sysex: Vec<u8>,
 }
@@ -184,32 +191,34 @@ impl MtcDecoder {
         if let Some(slot) = self.pieces.get_mut(usize::from(piece)) {
             *slot = data & 0x0F;
         }
-        let expected_forward = self.last.map(|l| (l + 1) % 8);
-        let expected_reverse = self.last.map(|l| (l + 7) % 8);
-        if Some(piece) == expected_forward {
-            self.reverse = false;
-            self.seen = self.seen.saturating_add(1);
-        } else if Some(piece) == expected_reverse {
-            self.reverse = true;
-            self.seen = self.seen.saturating_add(1);
-        } else {
-            self.seen = 1;
+        let reverse = match self.last.replace(piece) {
+            Some(last) if piece == (last + 1) % 8 => false,
+            Some(last) if piece == (last + 7) % 8 => true,
+            _ => {
+                // Out of sequence: a new run starts here.
+                self.seen = 1 << piece;
+                return None;
+            }
+        };
+        // A run is the pieces of one time, first to last in its direction, so
+        // the first starts it afresh: whatever was there was of another time.
+        let (first, end) = if reverse { (7, 0) } else { (0, 7) };
+        if piece == first {
+            self.seen = 0;
         }
-        self.last = Some(piece);
-        let complete = self.seen >= 8 && piece == if self.reverse { 0 } else { 7 };
-        if !complete {
+        self.seen |= 1 << piece;
+        if piece != end || self.seen != 0xFF {
             return None;
         }
+        self.seen = 0;
         let byte = |i: usize| {
             self.pieces.get(i * 2).copied().unwrap_or(0)
                 | self.pieces.get(i * 2 + 1).copied().unwrap_or(0) << 4
         };
-        let hour = byte(3);
-        let rate = rate_of(hour >> 5);
-        let tc = Timecode::new(hour & 0x1F, byte(2), byte(1), byte(0), rate).ok()?;
+        let tc = time_of(byte(3), byte(2), byte(1), byte(0))?;
         Some(MtcEvent::Running {
-            tc: if self.reverse { tc } else { tc.add_frames(2) },
-            reverse: self.reverse,
+            tc: if reverse { tc } else { tc.add_frames(2) },
+            reverse,
         })
     }
 
@@ -217,7 +226,7 @@ impl MtcDecoder {
         let [0x7F, _, 0x01, 0x01, hr, mn, sc, fr] = self.sysex.as_slice() else {
             return None;
         };
-        let tc = Timecode::new(hr & 0x1F, *mn, *sc, *fr, rate_of(hr >> 5)).ok()?;
+        let tc = time_of(*hr, *mn, *sc, *fr)?;
         // A locate resets the quarter-frame sequence.
         self.seen = 0;
         self.last = None;
@@ -392,5 +401,68 @@ mod tests {
         for b in [0xF0, 0x43, 0x10, 0x01, 0xF7] {
             assert_eq!(dec.feed(b), None);
         }
+    }
+
+    fn pieces(dec: &mut MtcDecoder, tc: Timecode, order: &[usize]) -> Vec<MtcEvent> {
+        order
+            .iter()
+            .flat_map(|i| quarter_frames(tc)[*i])
+            .filter_map(|b| dec.feed(b))
+            .collect()
+    }
+
+    /// A tape that turns round part-way through a set of pieces: the pieces
+    /// of two times are never put together as one.
+    #[test]
+    fn turning_round_does_not_mix_two_times() {
+        let a = Timecode::new(1, 0, 59, 23, FrameRate::F25).unwrap();
+        let b = a.add_frames(2);
+        let all = [0, 1, 2, 3, 4, 5, 6, 7];
+        let mut dec = MtcDecoder::new();
+        assert_eq!(pieces(&mut dec, a, &all).len(), 1);
+        // Half of the next set, across the minute, then back.
+        assert!(pieces(&mut dec, b, &[0, 1, 2, 3]).is_empty());
+        assert_eq!(pieces(&mut dec, b, &[2, 1, 0]), []);
+        // The first whole set in reverse is a time again.
+        assert_eq!(
+            pieces(&mut dec, a, &[7, 6, 5, 4, 3, 2, 1, 0]),
+            [MtcEvent::Running {
+                tc: a,
+                reverse: true
+            }]
+        );
+        // And forward again from the middle of a set.
+        assert!(pieces(&mut dec, a, &[7, 6, 5, 4]).is_empty());
+        assert_eq!(pieces(&mut dec, a, &[5, 6, 7]), []);
+        assert_eq!(pieces(&mut dec, a, &all).len(), 1);
+    }
+
+    /// The bits above each field are flags or reserved, and are not part of
+    /// the time.
+    #[test]
+    fn flag_bits_are_not_time() {
+        let tc = Timecode::new(1, 2, 3, 4, FrameRate::F25).unwrap();
+        let mut full = full_frame(tc);
+        for (at, flag) in [(6, 0x40), (7, 0x40), (8, 0x60)] {
+            full[at] |= flag;
+        }
+        let mut dec = MtcDecoder::new();
+        let got: Vec<_> = full.iter().filter_map(|b| dec.feed(*b)).collect();
+        assert_eq!(got, [MtcEvent::Locate(tc)]);
+        let mut dec = MtcDecoder::new();
+        let mut got = None;
+        for (i, mut msg) in quarter_frames(tc).into_iter().enumerate() {
+            msg[1] |= [0, 0b1110, 0, 0b1100, 0, 0b1100, 0, 0b1000][i];
+            for b in msg {
+                got = dec.feed(b).or(got);
+            }
+        }
+        assert_eq!(
+            got,
+            Some(MtcEvent::Running {
+                tc: tc.add_frames(2),
+                reverse: false
+            })
+        );
     }
 }

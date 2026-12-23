@@ -4,8 +4,8 @@
 //! F7`. Locate carries a timecode in the MTC full-frame layout, its rate in
 //! the hour byte.
 
-use crate::mtc::{rate_code, rate_of};
-use crate::{FrameRate, Timecode};
+use crate::Timecode;
+use crate::mtc::{rate_code, time_of};
 
 /// The device id every device answers to.
 pub const ALL_DEVICES: u8 = 0x7f;
@@ -90,18 +90,54 @@ pub fn decode(bytes: &[u8]) -> Option<(u8, MmcCommand)> {
         (0x08, [0xf7]) => MmcCommand::RecordPause,
         (0x09, [0xf7]) => MmcCommand::Pause,
         (0x44, [0x06, 0x01, hr, mn, sc, fr, _, 0xf7]) => {
-            let rate: FrameRate = rate_of(hr >> 5);
-            MmcCommand::Locate(Timecode::new(hr & 0x1f, *mn, *sc, *fr, rate).ok()?)
+            MmcCommand::Locate(time_of(*hr, *mn, *sc, *fr)?)
         }
         _ => return None,
     };
     Some((device, command))
 }
 
+/// Every command in a complete message, which may carry several, in order:
+/// the device they are for, and those this module knows. `None` if it is not
+/// MIDI Machine Control.
+///
+/// A command up to `3F`, or from `78`, stands alone; one from `40` to `77` is
+/// followed by a count and that many bytes. An extension, or a count past the
+/// end, ends the list.
+#[must_use]
+pub fn decode_all(bytes: &[u8]) -> Option<(u8, Vec<MmcCommand>)> {
+    let (&[0xf0, 0x7f, device, 0x06], rest) = bytes.split_first_chunk::<4>()? else {
+        return None;
+    };
+    let mut rest = rest.strip_suffix(&[0xf7])?;
+    let mut out = Vec::new();
+    // Bounded: each turn takes at least one byte.
+    while let Some((&code, after)) = rest.split_first() {
+        let len = match code {
+            0x01..=0x3f | 0x78..=0x7f => 0,
+            0x40..=0x77 => match after.first() {
+                Some(count) => 1 + usize::from(*count),
+                None => break,
+            },
+            _ => break,
+        };
+        let (Some(item), Some(next)) = (rest.get(..=len), after.get(len..)) else {
+            break;
+        };
+        let mut one = vec![0xf0, 0x7f, device, 0x06];
+        one.extend_from_slice(item);
+        one.push(0xf7);
+        out.extend(decode(&one).map(|(_, command)| command));
+        rest = next;
+    }
+    Some((device, out))
+}
+
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::FrameRate;
 
     /// Every command goes out as MMC and comes back; Locate
     /// carries its time and rate.
@@ -157,5 +193,41 @@ mod tests {
             None,
             "unknown"
         );
+    }
+
+    /// The flags above a locate's minutes and frames are not part of its time.
+    #[test]
+    fn a_locate_with_flags_is_still_a_locate() {
+        let at = Timecode::new(1, 2, 3, 4, FrameRate::F25).unwrap();
+        let mut b = encode(ALL_DEVICES, MmcCommand::Locate(at));
+        b[8] |= 0x40; // color frame
+        b[10] |= 0x20; // the last byte is a status, not subframes
+        assert_eq!(decode(&b), Some((ALL_DEVICES, MmcCommand::Locate(at))));
+    }
+
+    /// A deck may be told several things in one message; what is not known is
+    /// passed over.
+    #[test]
+    fn a_message_may_carry_several_commands() {
+        let at = Timecode::new(1, 2, 3, 4, FrameRate::F25).unwrap();
+        let mut b = vec![0xf0, 0x7f, 0x10, 0x06, 0x01, 0x0a];
+        let locate = encode(0x10, MmcCommand::Locate(at));
+        b.extend_from_slice(&locate[4..locate.len() - 1]);
+        b.extend_from_slice(&[0x47, 0x03, 0x01, 0x00, 0x00, 0x02, 0xf7]);
+        assert_eq!(
+            decode_all(&b),
+            Some((
+                0x10,
+                vec![MmcCommand::Stop, MmcCommand::Locate(at), MmcCommand::Play]
+            ))
+        );
+        // A count that runs past the end takes nothing with it.
+        let short = [0xf0, 0x7f, 0x7f, 0x06, 0x02, 0x44, 0x06, 0x01, 0xf7];
+        assert_eq!(decode_all(&short), Some((0x7f, vec![MmcCommand::Play])));
+        assert_eq!(decode_all(&b[..b.len() - 1]), None, "unterminated");
+        assert_eq!(decode_all(&[0xf0, 0x7e, 0x7f, 0x06, 0xf7]), None);
+        // One command reads the same either way.
+        let one = encode(1, MmcCommand::Pause);
+        assert_eq!(decode_all(&one), Some((1, vec![MmcCommand::Pause])));
     }
 }
