@@ -100,7 +100,9 @@ impl ArtTodRequest {
             .collect()
     }
 
-    /// Encode. Addresses beyond [`MAX_REQUEST_ADDRESSES`] are left out.
+    /// Encode: always 56 bytes, since the packet's address field has room for
+    /// [`MAX_REQUEST_ADDRESSES`] however many are asked about; the rest is
+    /// zeros. Addresses beyond that are left out.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let addresses = self
@@ -111,10 +113,11 @@ impl ArtTodRequest {
         // The command is TodFull, the only one there is.
         let mut b = addressed(OP_TOD_REQUEST, 0, self.net, 0x00, count);
         b.extend_from_slice(addresses);
+        b.resize(24 + MAX_REQUEST_ADDRESSES, 0);
         b
     }
 
-    /// Decode.
+    /// Decode, with or without the padding.
     ///
     /// # Errors
     /// [`PacketError`].

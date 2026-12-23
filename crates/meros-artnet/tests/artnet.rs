@@ -473,7 +473,9 @@ fn rdm_over_art_net() {
     assert_eq!((b[8], b[9]), (0x00, 0x80));
     assert_eq!((b[10], b[11]), (0, 14));
     assert_eq!((b[21], b[22], b[23]), (1, 0x00, 2), "Net, TodFull, count");
-    assert_eq!(&b[24..], &[0x23, 0x24]);
+    assert_eq!(&b[24..26], &[0x23, 0x24]);
+    assert_eq!(b.len(), 56, "room for 32 addresses, always");
+    assert!(b[26..].iter().all(|x| *x == 0));
     assert_eq!(ArtTodRequest::decode(&b).unwrap(), req);
     assert_eq!(req.ports().unwrap(), ports);
     assert_eq!(
@@ -688,4 +690,15 @@ fn an_rdm_request_through_a_gateway() {
     // The longest answer there is fits.
     let answer = ask.reply(device, ResponseType::Ack, vec![b'x'; packet::MAX_PDL]);
     assert_eq!(read(&over(&answer)), Some((pa(0, 1, 5), answer)));
+}
+
+/// An `ArtTodRequest` that ends at its last address asks the same thing.
+#[test]
+fn a_request_without_its_padding_is_read() {
+    let ports = [pa(1, 2, 3), pa(1, 2, 4)];
+    let req = ArtTodRequest::for_ports(&ports).unwrap();
+    let whole = req.encode();
+    for len in [26, 30, 56] {
+        assert_eq!(ArtTodRequest::decode(&whole[..len]).as_ref(), Ok(&req));
+    }
 }
