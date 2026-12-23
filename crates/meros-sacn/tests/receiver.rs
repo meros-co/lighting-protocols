@@ -13,6 +13,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use meros_sacn::discovery::{self, DiscoveryPacket};
 use meros_sacn::packet::{OPT_PREVIEW, OPT_TERMINATED};
+use meros_sacn::receiver::SOURCE_GONE;
 use meros_sacn::{Cid, DataPacket, Received, Receiver, SyncPacket};
 
 fn cid(n: u8) -> Cid {
@@ -268,4 +269,111 @@ fn universe_discovery() {
     let mut unsorted = discovery::pages(cid(1), "Desk", &[1, 2])[0].encode();
     unsorted[120..124].copy_from_slice(&[0, 2, 0, 1]);
     assert!(DiscoveryPacket::decode(&unsorted).is_err());
+}
+
+/// Levels are start code zero. Text, test data and any other start code are
+/// handed over as what they are, never as levels, and count in the stream's
+/// one sequence.
+#[test]
+fn other_start_codes_are_not_levels() {
+    let mut rx = Receiver::default();
+    for code in [0x17_u8, 0x55, 0xCF, 0x91] {
+        let mut p = packet(1, 1, code, 200);
+        p.start_code = code;
+        let got = rx.datagram(0.0, ip(1), &p.encode());
+        assert_eq!(levels(&got), None, "start code {code:#x}: {got:?}");
+        assert_eq!(
+            got,
+            Received::OtherData {
+                cid: cid(1),
+                universe: 1,
+                start_code: code,
+                data: vec![200; 512]
+            }
+        );
+    }
+}
+
+/// E1.31 §6.7.2: a packet is out of sequence when it is behind by less than
+/// twenty. Twenty behind is a source that restarted.
+#[test]
+fn twenty_behind_is_a_restart() {
+    let mut rx = Receiver::default();
+    rx.datagram(0.0, ip(1), &packet(1, 1, 100, 1).encode());
+    assert_eq!(
+        rx.datagram(0.0, ip(1), &packet(1, 1, 81, 2).encode()),
+        Received::OutOfOrder
+    );
+    assert_eq!(
+        levels(&rx.datagram(0.0, ip(1), &packet(1, 1, 80, 3).encode())),
+        Some(3)
+    );
+}
+
+/// What the standard has receivers discard: a post-amble, a DMP layer that
+/// is not the one property range of DMX, and a sync packet for no universe.
+#[test]
+fn fields_the_standard_fixes_are_checked() {
+    let good = packet(1, 1, 0, 5).encode();
+    for (at, what) in [
+        (3, "post-amble"),
+        (117, "DMP vector"),
+        (118, "address and data type"),
+        (120, "first property address"),
+        (122, "address increment"),
+    ] {
+        let mut rx = Receiver::default();
+        let mut bad = good.clone();
+        bad[at] ^= 0x04;
+        assert!(
+            matches!(rx.datagram(0.0, ip(1), &bad), Received::Malformed(_)),
+            "{what}"
+        );
+    }
+    let sync = SyncPacket {
+        cid: cid(1),
+        sequence: 0,
+        sync_address: 0,
+    };
+    assert!(matches!(
+        Receiver::default().datagram(0.0, ip(1), &sync.encode()),
+        Received::Malformed(_)
+    ));
+}
+
+/// A dropped packet names its stream, so a monitor counts it against the one
+/// console it came from and not every one at that address.
+#[test]
+fn an_out_of_order_packet_names_its_stream() {
+    let mut rx = Receiver::default();
+    assert_eq!(rx.last_out_of_order(), None);
+    // Two consoles on one machine, each with two universes.
+    for from in [1, 2] {
+        for universe in [1, 2] {
+            rx.datagram(0.0, ip(1), &packet(from, universe, 10, 1).encode());
+        }
+    }
+    assert_eq!(rx.last_out_of_order(), None);
+    assert_eq!(
+        rx.datagram(0.0, ip(1), &packet(2, 1, 9, 1).encode()),
+        Received::OutOfOrder
+    );
+    assert_eq!(rx.last_out_of_order(), Some((cid(2), 1)));
+}
+
+/// Sources stay listed until they are forgotten; one that announces its
+/// universes every ten seconds is not gone.
+#[test]
+fn silent_sources_can_be_forgotten() {
+    let mut rx = Receiver::default();
+    rx.datagram(0.0, ip(1), &packet(1, 1, 0, 1).encode());
+    let announce = discovery::pages(cid(2), "Desk 2", &[4])[0].encode();
+    for t in [0.0, 10.0, 20.0] {
+        rx.datagram(t, ip(2), &announce);
+    }
+    assert!(rx.forget(20.0, SOURCE_GONE).is_empty());
+    let gone = rx.forget(30.0, SOURCE_GONE);
+    assert_eq!(gone.iter().map(|s| s.cid).collect::<Vec<_>>(), [cid(1)]);
+    assert_eq!(rx.sources().map(|s| s.cid).collect::<Vec<_>>(), [cid(2)]);
+    assert!(rx.expire(30.0).is_empty(), "nor is its stream lost later");
 }

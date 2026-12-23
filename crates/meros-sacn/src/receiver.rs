@@ -7,6 +7,8 @@
 //! * **Sequence numbers per source and universe**, compared with wrapping
 //!   arithmetic ([`sequence_accepted`]).
 //! * **Preview data** is ignored unless the receiver is a visualizer.
+//! * **Only start code zero is levels.** Text, test data and other start codes
+//!   share the universe and its sequence, and are handed over as what they are.
 //! * **A terminated stream** ends at once, rather than holding its look for
 //!   the full timeout.
 //! * **Every source is listed** — name, CID, address, priority, universes —
@@ -25,6 +27,13 @@ use crate::packet::{
 
 /// Seconds without a packet before a stream is lost (E1.31 §6.7.1).
 pub const NETWORK_DATA_LOSS: f64 = 2.5;
+
+/// Seconds without a packet before a source is taken as gone: two discovery
+/// intervals and a margin. See [`Receiver::forget`].
+pub const SOURCE_GONE: f64 = 2.0 * crate::discovery::INTERVAL + 5.0;
+
+/// Start code for levels.
+pub const START_CODE_LEVELS: u8 = 0x00;
 
 /// Start code for per-slot priority.
 pub const START_CODE_PRIORITY: u8 = 0xDD;
@@ -60,7 +69,20 @@ pub enum Received {
         /// One priority per slot.
         priorities: Vec<u8>,
     },
-    /// Dropped as a duplicate or a straggler.
+    /// Data with another start code: text, test data, a manufacturer's own.
+    /// Not levels.
+    OtherData {
+        /// Who.
+        cid: Cid,
+        /// Which universe.
+        universe: u16,
+        /// The start code.
+        start_code: u8,
+        /// The bytes after it.
+        data: Vec<u8>,
+    },
+    /// Dropped as a duplicate or a straggler:
+    /// [`Receiver::last_out_of_order`] says whose.
     OutOfOrder,
     /// Preview data, not for a live rig.
     Preview,
@@ -126,6 +148,7 @@ pub struct Receiver {
     pub not_sacn: u64,
     /// Datagrams that were sACN and malformed.
     pub malformed: u64,
+    out_of_order: Option<(Cid, u16)>,
 }
 
 impl Default for Receiver {
@@ -138,6 +161,7 @@ impl Default for Receiver {
             sources: BTreeMap::new(),
             not_sacn: 0,
             malformed: 0,
+            out_of_order: None,
         }
     }
 }
@@ -207,11 +231,12 @@ impl Receiver {
         let source = self.source(t, from, p.cid, &p.source_name);
         if !accepted {
             source.dropped += 1;
+            self.out_of_order = Some(key);
             return Received::OutOfOrder;
         }
         source.packets += 1;
         source.universes.insert(p.universe);
-        if p.start_code != START_CODE_PRIORITY {
+        if p.start_code == START_CODE_LEVELS {
             source.priority = p.priority;
         }
         if p.is_terminated() {
@@ -228,20 +253,25 @@ impl Receiver {
                 last_seen: t,
             },
         );
-        if p.start_code == START_CODE_PRIORITY {
-            Received::SlotPriority {
-                cid: p.cid,
-                universe: p.universe,
-                priorities: p.slots,
-            }
-        } else {
-            Received::Levels {
+        match p.start_code {
+            START_CODE_LEVELS => Received::Levels {
                 cid: p.cid,
                 universe: p.universe,
                 priority: p.priority,
                 sync_address: p.sync_address,
                 slots: p.slots,
-            }
+            },
+            START_CODE_PRIORITY => Received::SlotPriority {
+                cid: p.cid,
+                universe: p.universe,
+                priorities: p.slots,
+            },
+            start_code => Received::OtherData {
+                cid: p.cid,
+                universe: p.universe,
+                start_code,
+                data: p.slots,
+            },
         }
     }
 
@@ -282,7 +312,30 @@ impl Receiver {
         gone
     }
 
-    /// Every source ever heard.
+    /// Whose packet the last [`Received::OutOfOrder`] was: its source and
+    /// universe.
+    #[must_use]
+    pub fn last_out_of_order(&self) -> Option<(Cid, u16)> {
+        self.out_of_order
+    }
+
+    /// Forget sources not heard from for `silent` seconds at `t` —
+    /// [`SOURCE_GONE`] covers one that only announces its universes. Returns
+    /// them. Until this is called every source stays listed.
+    pub fn forget(&mut self, t: f64, silent: f64) -> Vec<SourceInfo> {
+        let gone: Vec<Cid> = self
+            .sources
+            .values()
+            .filter(|s| t - s.last_seen > silent)
+            .map(|s| s.cid)
+            .collect();
+        self.streams.retain(|(cid, _), _| !gone.contains(cid));
+        gone.iter()
+            .filter_map(|cid| self.sources.remove(cid))
+            .collect()
+    }
+
+    /// Every source heard and not forgotten.
     pub fn sources(&self) -> impl Iterator<Item = &SourceInfo> {
         self.sources.values()
     }

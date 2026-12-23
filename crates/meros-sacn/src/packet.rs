@@ -226,6 +226,21 @@ impl DataPacket {
             });
         }
 
+        if be16(b, 2)? != 0 {
+            return Err(SacnError::Malformed {
+                what: "post-amble size",
+                why: "expected 0".to_owned(),
+            });
+        }
+        // DMX is one run of one-byte properties from address zero; a DMP
+        // layer that says anything else is not levels.
+        if b.get(117..123) != Some(&[VECTOR_DMP_SET_PROPERTY, 0xa1, 0, 0, 0, 1]) {
+            return Err(SacnError::Malformed {
+                what: "DMP layer",
+                why: "not the property range of DMX".to_owned(),
+            });
+        }
+
         let mut cid = [0u8; 16];
         cid.copy_from_slice(b.get(22..38).ok_or(SacnError::Truncated)?);
 
@@ -312,10 +327,17 @@ impl SyncPacket {
         }
         let mut cid = [0u8; 16];
         cid.copy_from_slice(b.get(22..38).ok_or(SacnError::Truncated)?);
+        let sync_address = be16(b, 45)?;
+        if sync_address == 0 {
+            return Err(SacnError::Malformed {
+                what: "sync address",
+                why: "zero, which is no universe".to_owned(),
+            });
+        }
         Ok(Self {
             cid: Cid(cid),
             sequence: *b.get(44).ok_or(SacnError::Truncated)?,
-            sync_address: be16(b, 45)?,
+            sync_address,
         })
     }
 }
@@ -324,7 +346,8 @@ impl SyncPacket {
 // Sequence numbers
 // ---------------------------------------------------------------------------
 
-/// How far out of order a packet may be before it is dropped (E1.31 §6.7.2).
+/// How far back a sequence number goes before it is taken as a source that
+/// restarted, not a straggler (E1.31 §6.7.2).
 pub const SEQUENCE_WINDOW: i8 = -20;
 
 /// Whether an incoming sequence number should be accepted.
@@ -335,10 +358,10 @@ pub const SEQUENCE_WINDOW: i8 = -20;
 /// rest of the show the first time the counter wraps past 255, which happens
 /// after about six seconds at 44 Hz.
 ///
-/// A difference of zero is a duplicate and is rejected. A difference below
-/// [`SEQUENCE_WINDOW`] is old enough to be a straggler and is dropped; anything
-/// between is accepted, which lets a source resynchronize after a gap without
-/// waiting out a timeout.
+/// A difference of zero is a duplicate, and one above [`SEQUENCE_WINDOW`] a
+/// straggler: both are rejected. One of [`SEQUENCE_WINDOW`] or further back is
+/// accepted, which lets a source resynchronize after a gap without waiting out
+/// a timeout.
 #[must_use]
 pub fn sequence_accepted(incoming: u8, last: u8) -> bool {
     // The cast to `i8` is the whole point: it reinterprets the wrapped
@@ -351,7 +374,7 @@ pub fn sequence_accepted(incoming: u8, last: u8) -> bool {
     // restarted or was away long enough that resyncing beats waiting out a
     // timeout. Collapsing them into a single range test would hide that.
     let newer = diff > 0;
-    let resynchronizing = diff < SEQUENCE_WINDOW;
+    let resynchronizing = diff <= SEQUENCE_WINDOW;
     newer || resynchronizing
 }
 
