@@ -201,3 +201,29 @@ fn a_source_lists_its_universes() {
         ("Console", 0, 0)
     );
 }
+
+/// One receiver that cannot be reached does not silence the ones listed
+/// after it. The error is still reported.
+#[test]
+fn an_unreachable_receiver_does_not_starve_the_others() {
+    let (rx, port) = receiver();
+    let mut src = Source::bind(Ipv4Addr::LOCALHOST, Cid::from_bytes([9u8; 16]), "Console")
+        .unwrap()
+        .with_port(port);
+    // An IPv6 address, from an IPv4 socket: refused at once, on every system.
+    let there = Destination::Unicast(vec![
+        IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    ]);
+    src.set_destination(3, there);
+    let mut buf = [0u8; 1500];
+    assert!(src.send(3, &[1, 2, 3], 0).is_err(), "reported");
+    let (n, _) = rx.recv_from(&mut buf).expect("and sent to the other");
+    assert_eq!(DataPacket::decode(&buf[..n]).unwrap().slots, vec![1, 2, 3]);
+    // All three terminated packets go out as well.
+    assert!(src.terminate(3).is_err());
+    for _ in 0..3 {
+        let (n, _) = rx.recv_from(&mut buf).expect("three times");
+        assert!(DataPacket::decode(&buf[..n]).unwrap().is_terminated());
+    }
+}

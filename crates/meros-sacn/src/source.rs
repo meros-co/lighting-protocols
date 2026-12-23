@@ -198,10 +198,12 @@ impl Source {
             .collect();
         list.sort_unstable();
         list.dedup();
+        let mut result = Ok(());
         for page in crate::discovery::pages(self.cid, &self.name, &list) {
-            self.send_bytes(crate::discovery::DISCOVERY_UNIVERSE, &page.encode())?;
+            let sent = self.send_bytes(crate::discovery::DISCOVERY_UNIVERSE, &page.encode());
+            result = result.and(sent);
         }
-        Ok(())
+        result
     }
 
     /// Announce that a universe's stream has ended.
@@ -215,6 +217,7 @@ impl Source {
     ///
     /// [`SacnError::Io`] if a send fails.
     pub fn terminate(&mut self, universe: u16) -> Result<()> {
+        let mut result = Ok(());
         for _ in 0..3 {
             let sequence = self.next_sequence(universe);
             let packet = DataPacket {
@@ -228,17 +231,20 @@ impl Source {
                 start_code: 0x00,
                 slots: Vec::new(),
             };
-            self.send_bytes(universe, &packet.encode())?;
+            result = result.and(self.send_bytes(universe, &packet.encode()));
         }
-        Ok(())
+        result
     }
 
+    /// Every destination is tried; the first that failed is the error.
     fn send_bytes(&self, universe: u16, bytes: &[u8]) -> Result<()> {
         if let Some(Destination::Unicast(addresses)) = self.destinations.get(&universe) {
+            let mut result = Ok(());
             for a in addresses {
-                self.socket.send_to(bytes, SocketAddr::new(*a, self.port))?;
+                let sent = self.socket.send_to(bytes, SocketAddr::new(*a, self.port));
+                result = result.and(sent.map(|_| ()));
             }
-            return Ok(());
+            return Ok(result?);
         }
         let group = multicast_address(universe);
         self.socket
