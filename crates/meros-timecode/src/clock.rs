@@ -4,10 +4,17 @@
 //!
 //! Tempo is the mean interval over the last beat of clocks. That filters the
 //! jitter every USB MIDI path adds to individual clocks, and still follows a
-//! genuine tempo change within one beat.
+//! genuine tempo change within one beat. A pause is not an interval: when
+//! clocks stop and come back, the tempo is measured again from there.
 
 /// Clocks per quarter note.
 pub const PPQN: u32 = 24;
+
+/// A silence of this many mean intervals is a pause, not a slower tempo.
+const PAUSE_INTERVALS: f64 = 4.0;
+
+/// The longest interval between two clocks, in seconds: 5 BPM.
+const LONGEST_INTERVAL: f64 = 0.5;
 
 /// What a byte did.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,9 +56,17 @@ impl MidiClock {
         match byte {
             0xF8 => {
                 if let Some(prev) = self.last {
-                    self.intervals.push(t - prev);
-                    let excess = self.intervals.len().saturating_sub(PPQN as usize);
-                    self.intervals.drain(..excess);
+                    let interval = t - prev;
+                    let longest = self.mean().map_or(LONGEST_INTERVAL, |mean| {
+                        (mean * PAUSE_INTERVALS).min(LONGEST_INTERVAL)
+                    });
+                    if interval > longest {
+                        self.intervals.clear();
+                    } else {
+                        self.intervals.push(interval);
+                        let excess = self.intervals.len().saturating_sub(PPQN as usize);
+                        self.intervals.drain(..excess);
+                    }
                 }
                 self.last = Some(t);
                 if !self.running {
@@ -100,15 +115,21 @@ impl MidiClock {
         }
     }
 
-    /// Beats per second, once a few clocks have arrived.
-    #[must_use]
-    pub fn hz(&self) -> Option<f64> {
+    /// The mean interval, once a few clocks have arrived.
+    fn mean(&self) -> Option<f64> {
         if self.intervals.len() < 4 {
             return None;
         }
         #[allow(clippy::cast_precision_loss)]
         let mean = self.intervals.iter().sum::<f64>() / self.intervals.len() as f64;
-        (mean > 0.0).then(|| 1.0 / (mean * f64::from(PPQN)))
+        (mean > 0.0).then_some(mean)
+    }
+
+    /// Beats per second, once a few clocks have arrived: at first, and again
+    /// after a pause.
+    #[must_use]
+    pub fn hz(&self) -> Option<f64> {
+        self.mean().map(|mean| 1.0 / (mean * f64::from(PPQN)))
     }
 
     /// Beats per minute.
@@ -187,5 +208,20 @@ mod tests {
             Some(ClockEvent::Tick { beat: true }),
             "on the beat"
         );
+    }
+
+    /// Clocks that stop and come back give the tempo they come back at: the
+    /// pause is not an interval between two clocks.
+    #[test]
+    fn a_pause_is_not_a_tempo() {
+        for pause in [0.3, 10.0] {
+            let mut c = MidiClock::new();
+            let t = clocks(&mut c, 120.0, 0.0, 48, 0.0);
+            let t = clocks(&mut c, 90.0, t + pause, 1, 0.0);
+            assert_eq!(c.bpm(), None, "not known again yet");
+            clocks(&mut c, 90.0, t, 6, 0.0);
+            let bpm = c.bpm().unwrap();
+            assert!((bpm - 90.0).abs() < 0.1, "after {pause} s: {bpm}");
+        }
     }
 }
