@@ -7,7 +7,7 @@
 //!
 //! 1. the rest of an answer that overflowed, so the pieces are not interleaved;
 //! 2. queued messages, whenever a device says it has some — before other work,
-//!    or status changes are lost;
+//!    or status changes are lost — up to [`MAX_MESSAGES`] of one device's;
 //! 3. requests whose `ACK_TIMER` has run out;
 //! 4. requests, in the order submitted;
 //! 5. discovery.
@@ -17,7 +17,9 @@
 //!
 //! A device that always has more to say, or always asks for more time, cannot
 //! hold a request or the line: an answer is [`MAX_EXCHANGES`] exchanges at
-//! most, and no wait is longer than [`MAX_WAIT`].
+//! most, no wait is longer than [`MAX_WAIT`], and a device with more than
+//! [`MAX_MESSAGES`] queued messages gives the rest in later turns, after the
+//! work that was waiting.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -36,6 +38,14 @@ pub const MAX_EXCHANGES: u32 = 16;
 
 /// The longest an `ACK_TIMER` is waited out, in seconds.
 pub const MAX_WAIT: f64 = 5.0;
+
+/// The most queued messages fetched from one device before other waiting work
+/// goes.
+pub const MAX_MESSAGES: u32 = 16;
+
+/// The discovery transactions that go between two such turns, while discovery
+/// is running.
+const DISCOVERY_SHARE: usize = 16;
 
 /// One exchange on the line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,7 +190,12 @@ pub struct Controller {
     pub discovery: Discovery,
     transaction: u8,
     overflow: Option<Job>,
-    drains: VecDeque<RdmUid>,
+    /// Devices with queued messages, and how many of each this turn has
+    /// fetched.
+    drains: VecDeque<(RdmUid, u32)>,
+    /// Devices whose turn is over with messages left, and how many
+    /// transactions of other work go before their next.
+    rested: VecDeque<(RdmUid, usize)>,
     deferred: Vec<(f64, Job)>,
     queue: VecDeque<Job>,
     completed: Vec<Completed>,
@@ -200,6 +215,7 @@ impl Controller {
             transaction: 0,
             overflow: None,
             drains: VecDeque::new(),
+            rested: VecDeque::new(),
             deferred: Vec::new(),
             queue: VecDeque::new(),
             completed: Vec::new(),
@@ -217,7 +233,10 @@ impl Controller {
         });
     }
 
-    /// Requests not yet finished.
+    /// Requests not yet finished. Queued messages are not counted: a device
+    /// with more than [`MAX_MESSAGES`] still has some to give when this
+    /// reaches zero, so go on ticking, and taking [`Self::take_messages`],
+    /// rather than stop here.
     #[must_use]
     pub fn pending(&self) -> usize {
         self.queue.len() + self.deferred.len() + usize::from(self.overflow.is_some())
@@ -239,7 +258,23 @@ impl Controller {
         self.health.get(&uid).copied().unwrap_or_default()
     }
 
-    fn source(&self, now: f64) -> Option<Source> {
+    /// Start a rested device's next turn, if the work it waited for has gone
+    /// or there is no other.
+    fn wake(&mut self, now: f64) {
+        let idle = self.queue.is_empty()
+            && !self.discovery.running()
+            && !self.deferred.iter().any(|(due, _)| *due <= now);
+        let next = self.rested.iter().position(|(_, left)| *left == 0);
+        let next = next.or((idle && !self.rested.is_empty()).then_some(0));
+        if let Some((uid, _)) = next.and_then(|i| self.rested.remove(i)) {
+            self.drains.push_back((uid, 0));
+        }
+    }
+
+    fn source(&mut self, now: f64) -> Option<Source> {
+        if self.drains.is_empty() {
+            self.wake(now);
+        }
         if self.overflow.is_some() {
             return Some(Source::Overflow);
         }
@@ -258,7 +293,7 @@ impl Controller {
     fn packet(&self, source: Source) -> Option<Packet> {
         match source {
             Source::Overflow => self.overflow.as_ref().map(|j| j.request.packet()),
-            Source::Drain => self.drains.front().map(|&uid| {
+            Source::Drain => self.drains.front().map(|&(uid, _)| {
                 Packet::request(
                     CommandClass::Get,
                     uid,
@@ -308,6 +343,11 @@ impl Controller {
             report.transactions += 1;
             report.used_us = report.used_us.saturating_add(exchange.took_us);
             self.budget.observe(Kind::of(&packet), exchange.took_us);
+            if matches!(source, Source::Queue | Source::Discovery) {
+                for (_, left) in &mut self.rested {
+                    *left = left.saturating_sub(1);
+                }
+            }
             self.settle(source, &packet, exchange.reply.as_deref(), now);
         }
         report
@@ -329,12 +369,26 @@ impl Controller {
         h.absent = h.consecutive >= ABSENT_AFTER;
     }
 
-    fn answered(&mut self, uid: RdmUid, message_count: u8) {
+    /// A device answered, having `fetched` messages this turn and more to
+    /// give if `message_count` says so.
+    fn answered(&mut self, uid: RdmUid, message_count: u8, fetched: u32) {
         let h = self.health.entry(uid).or_default();
         h.consecutive = 0;
         h.absent = false;
-        if message_count > 0 && !self.drains.contains(&uid) {
-            self.drains.push_back(uid);
+        let known = self.drains.iter().any(|(u, _)| *u == uid)
+            || self.rested.iter().any(|(u, _)| *u == uid);
+        if message_count == 0 || known {
+            return;
+        }
+        if fetched < MAX_MESSAGES {
+            self.drains.push_back((uid, fetched));
+        } else {
+            let share = if self.discovery.running() {
+                DISCOVERY_SHARE
+            } else {
+                0
+            };
+            self.rested.push_back((uid, self.queue.len() + share));
         }
     }
 
@@ -363,12 +417,12 @@ impl Controller {
         match source {
             Source::Discovery => self.discovery.answer(reply),
             Source::Drain => {
-                let Some(uid) = self.drains.pop_front() else {
+                let Some((uid, fetched)) = self.drains.pop_front() else {
                     return;
                 };
                 match reply.and_then(|r| Self::answer_to(sent, r)) {
                     Some(p) => {
-                        self.answered(uid, p.message_count);
+                        self.answered(uid, p.message_count, fetched + 1);
                         let empty = p.pid == pid::STATUS_MESSAGES && p.data.is_empty();
                         if !empty {
                             self.messages.push((uid, p));
@@ -400,7 +454,7 @@ impl Controller {
                     Outcome::Corrupt
                 }
                 Some(Some(p)) => {
-                    self.answered(to, p.message_count);
+                    self.answered(to, p.message_count, 0);
                     job.exchanges += 1;
                     match p.response_type() {
                         Some(ResponseType::AckOverflow | ResponseType::AckTimer)

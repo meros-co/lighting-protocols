@@ -1035,3 +1035,104 @@ fn a_set_to_all_sub_devices_is_answered_by_any() {
     c.tick(0.0, 1_000_000, 0, &mut line);
     assert_eq!(c.take_completed()[0].outcome, Outcome::Ack(vec![]));
 }
+
+/// Two devices, one of which always has one more message: it gets its turn,
+/// and the other's requests and discovery go on.
+#[test]
+fn a_device_with_endless_messages_does_not_hold_the_line() {
+    let (bad, good) = (RdmUid::new(0x4150, 1), RdmUid::new(0x4150, 2));
+    let mut c = controller(BudgetMode::Burst);
+    c.submit(Request::get(0, bad, pid::DEVICE_LABEL, vec![]));
+    for tag in 1..=5 {
+        c.submit(Request::get(tag, good, pid::DEVICE_LABEL, vec![]));
+    }
+    c.discovery.full();
+    let mut order = Vec::new();
+    let mut line = Answers(|r: &Packet| {
+        order.push((r.destination, r.pid));
+        let mut p = r.reply(r.destination, ResponseType::Ack, vec![]);
+        if r.destination == bad {
+            p.message_count = 1;
+            if r.pid == pid::QUEUED_MESSAGE {
+                p.pid = pid::LAMP_STATE;
+            }
+        }
+        p
+    });
+    c.tick(0.0, 1_000_000, 0, &mut line);
+    let queued = (bad, pid::QUEUED_MESSAGE);
+    assert_eq!(order[0], (bad, pid::DEVICE_LABEL));
+    assert!(order[1..17].iter().all(|x| *x == queued), "sixteen");
+    assert_eq!(order[17..22], [(good, pid::DEVICE_LABEL); 5]);
+    assert_eq!(c.take_completed().len(), 6);
+    // Then discovery, and only then its next turn.
+    let next = order[22..].iter().position(|x| *x == queued).unwrap();
+    assert!(next >= 16, "discovery ran for {next}");
+    assert!(order[22 + next..][..16].iter().all(|x| *x == queued));
+    assert_ne!(order[22 + next + 16], queued, "and stops again");
+}
+
+/// A device that really has more than one turn's messages gives them all, in
+/// order, with the others' requests let in between.
+#[test]
+fn more_messages_than_a_turn_are_all_fetched() {
+    let (busy, other) = (RdmUid::new(0x4150, 1), RdmUid::new(0x4150, 2));
+    let mut full = Responder::new(busy, "Busy");
+    for n in 0..40 {
+        full.queued.push_back((pid::DMX_START_ADDRESS, vec![0, n]));
+    }
+    let mut line = SimLine::new(vec![full, Responder::new(other, "Other")]);
+    let mut c = controller(BudgetMode::Burst);
+    c.submit(Request::get(1, busy, pid::DEVICE_INFO, vec![]));
+    c.submit(Request::get(2, other, pid::DEVICE_INFO, vec![]));
+    c.submit(Request::get(3, busy, pid::DEVICE_LABEL, vec![]));
+    c.submit(Request::get(4, other, pid::DEVICE_LABEL, vec![]));
+    let mut sent = Vec::new();
+    for t in 0..5 {
+        let mut spy = Spy(&mut line, &mut sent);
+        c.tick(f64::from(t), 1_000_000, 0, &mut spy);
+    }
+    let q = pid::QUEUED_MESSAGE;
+    let runs: Vec<(u16, usize)> = sent
+        .chunk_by(|a, b| a == b)
+        .map(|r| (r[0], r.len()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (pid::DEVICE_INFO, 1),
+            (q, 16),
+            (pid::DEVICE_INFO, 1),
+            (pid::DEVICE_LABEL, 2),
+            (q, 24),
+        ]
+    );
+    let got: Vec<u8> = c.take_messages().iter().map(|(_, p)| p.data[1]).collect();
+    assert_eq!(got, (0..40).collect::<Vec<_>>(), "every one, in order");
+    assert_eq!(c.take_completed().len(), 4);
+}
+
+/// Work that never lets up does not keep the rest of the messages waiting
+/// for ever: they go after what was already waiting.
+#[test]
+fn the_rest_is_fetched_however_busy_the_line_is() {
+    let (busy, other) = (RdmUid::new(0x4150, 1), RdmUid::new(0x4150, 2));
+    let mut full = Responder::new(busy, "Busy");
+    for n in 0..20 {
+        full.queued.push_back((pid::DMX_START_ADDRESS, vec![0, n]));
+    }
+    let mut line = SimLine::new(vec![full, Responder::new(other, "Other")]);
+    let mut c = controller(BudgetMode::Active);
+    c.submit(Request::get(0, busy, pid::DEVICE_INFO, vec![]));
+    let mut messages = 0;
+    for t in 0..60 {
+        // More than a tenth of a second at a hundred a second can carry.
+        for _ in 0..12 {
+            c.submit(Request::get(1, other, pid::DEVICE_INFO, vec![]));
+        }
+        c.tick(f64::from(t) * 0.1, 1_000_000, 0, &mut line);
+        messages += c.take_messages().len();
+    }
+    assert!(c.pending() > 50, "the line never caught up");
+    assert_eq!(messages, 20);
+}
