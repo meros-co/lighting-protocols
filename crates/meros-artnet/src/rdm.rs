@@ -32,6 +32,8 @@ pub const OP_RDM: u16 = 0x8300;
 
 /// The RDM version these packets carry: ANSI E1.20.
 pub const RDM_VERSION: u8 = 0x01;
+/// The version a gateway built to the draft of E1.20 carries: read, not sent.
+pub const RDM_VERSION_DRAFT: u8 = 0x00;
 /// The most Port-Addresses one `ArtTodRequest` asks about.
 pub const MAX_REQUEST_ADDRESSES: usize = 32;
 /// The most UIDs one `ArtTodData` carries.
@@ -386,11 +388,12 @@ impl ArtRdm {
     /// Decode.
     ///
     /// # Errors
-    /// [`PacketError`]: also when the RDM version is not E1.20's, or there
-    /// is no message.
+    /// [`PacketError`]: also when the RDM version is neither E1.20's nor its
+    /// draft's, or there is no message.
     pub fn decode(b: &[u8]) -> Result<Self, PacketError> {
         check(b, OP_RDM)?;
-        if byte(b, 12)? != RDM_VERSION || byte(b, 22)? != 0x00 {
+        let version = byte(b, 12)?;
+        if !matches!(version, RDM_VERSION | RDM_VERSION_DRAFT) || byte(b, 22)? != 0x00 {
             return Err(PacketError::Invalid);
         }
         let message = b.get(24..).unwrap_or(&[]);

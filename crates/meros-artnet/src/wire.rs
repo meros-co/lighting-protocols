@@ -67,10 +67,13 @@ pub fn put_text(out: &mut Vec<u8>, text: &str, width: usize) {
     out.resize(start + width, 0);
 }
 
-/// A fixed-width text field back, up to its first NUL.
+/// A fixed-width text field back, up to its first NUL and without the spaces
+/// some nodes pad it with.
 #[must_use]
 pub fn text(b: &[u8], at: usize, width: usize) -> String {
     let field = b.get(at..at + width).unwrap_or(&[]);
     let end = field.iter().position(|c| *c == 0).unwrap_or(field.len());
-    String::from_utf8_lossy(field.get(..end).unwrap_or(&[])).into_owned()
+    String::from_utf8_lossy(field.get(..end).unwrap_or(&[]))
+        .trim_end()
+        .to_owned()
 }

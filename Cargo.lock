@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "meros-artnet"
 version = "0.1.0"
+dependencies = [
+ "meros-rdm",
+]
 
 [[package]]
 name = "meros-rdm"

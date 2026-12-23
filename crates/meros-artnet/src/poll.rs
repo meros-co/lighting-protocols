@@ -72,6 +72,16 @@ impl ArtPoll {
         b
     }
 
+    /// Encode, saying who polls: the sender's ESTA manufacturer and OEM codes.
+    #[must_use]
+    pub fn encode_from(&self, esta: u16, oem: u16) -> Vec<u8> {
+        let mut b = self.encode();
+        b.truncate(18);
+        b.extend_from_slice(&esta.to_be_bytes());
+        b.extend_from_slice(&oem.to_be_bytes());
+        b
+    }
+
     /// Decode: the fourteen-byte form of older senders, or Art-Net 4's.
     ///
     /// # Errors
@@ -319,6 +329,9 @@ impl Node {
 
 /// What a controller learns from the replies: every node's ports, and every
 /// Port-Address two nodes both output.
+///
+/// A node is known by its `BindIp`, or by its own address when it gives none,
+/// as older nodes do.
 #[derive(Clone, Debug, Default)]
 pub struct NodeTable {
     ports: BTreeMap<(Ipv4Addr, u8), ArtPollReply>,
@@ -327,7 +340,13 @@ pub struct NodeTable {
 impl NodeTable {
     /// Take in a reply. A later reply for the same bound port replaces it.
     pub fn heard(&mut self, reply: ArtPollReply) {
-        self.ports.insert((reply.bind_ip, reply.bind_index), reply);
+        let node = if reply.bind_ip.is_unspecified() {
+            reply.ip
+        } else {
+            reply.bind_ip
+        };
+        // An index of 0 is what a node without the field says of its one port.
+        self.ports.insert((node, reply.bind_index.max(1)), reply);
     }
 
     /// Every port heard, by bound address and index.
@@ -340,9 +359,9 @@ impl NodeTable {
     #[must_use]
     pub fn conflicts(&self) -> BTreeMap<PortAddress, BTreeSet<Ipv4Addr>> {
         let mut by_address: BTreeMap<PortAddress, BTreeSet<Ipv4Addr>> = BTreeMap::new();
-        for r in self.ports.values() {
+        for ((node, _), r) in &self.ports {
             for p in r.ports.iter().filter(|p| p.output) {
-                by_address.entry(p.address).or_default().insert(r.bind_ip);
+                by_address.entry(p.address).or_default().insert(*node);
             }
         }
         by_address.retain(|_, nodes| nodes.len() > 1);

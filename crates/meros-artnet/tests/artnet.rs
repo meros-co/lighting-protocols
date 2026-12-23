@@ -578,3 +578,114 @@ fn rdm_over_art_net() {
     ));
     assert!(matches!(classify(&rdm.encode()), Ok(Packet::Rdm(_))));
 }
+
+/// Older nodes leave `BindIp` at zero. Each is still a node of its own, by
+/// its address, so two that drive one Port-Address are a conflict.
+#[test]
+fn nodes_with_no_bind_ip_stay_apart() {
+    let port = [Port {
+        address: pa(0, 0, 1),
+        output: true,
+    }];
+    let older = |last: u8| ArtPollReply {
+        ip: Ipv4Addr::new(10, 0, 0, last),
+        bind_ip: Ipv4Addr::UNSPECIFIED,
+        bind_index: 0,
+        ..node(&port).poll_replies()[0].clone()
+    };
+    let mut table = NodeTable::default();
+    table.heard(older(1));
+    table.heard(older(2));
+    table.heard(older(1));
+    assert_eq!(table.ports().count(), 2);
+    let conflicts = table.conflicts();
+    assert_eq!(
+        conflicts[&pa(0, 0, 1)].iter().copied().collect::<Vec<_>>(),
+        [Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2)]
+    );
+    // The same port, once with BindIndex 0 and once with 1, is one port.
+    let mut one = NodeTable::default();
+    one.heard(older(1));
+    one.heard(ArtPollReply {
+        bind_index: 1,
+        ..older(1)
+    });
+    assert_eq!(one.ports().count(), 1);
+}
+
+/// Nodes that pad their names with spaces are named without them.
+#[test]
+fn padded_names_are_trimmed() {
+    let reply = ArtPollReply {
+        short_name: "Gateway   ".into(),
+        long_name: "Four ports, stage left        ".into(),
+        ..node(&[Port {
+            address: pa(0, 0, 0),
+            output: true,
+        }])
+        .poll_replies()[0]
+            .clone()
+    };
+    let back = ArtPollReply::decode(&reply.encode()).unwrap();
+    assert_eq!(back.short_name, "Gateway");
+    assert_eq!(back.long_name, "Four ports, stage left");
+}
+
+/// A gateway built to the RDM draft marks its packets version 0 and is
+/// otherwise the same.
+#[test]
+fn rdm_from_a_draft_gateway_is_read() {
+    let rdm = ArtRdm {
+        address: pa(0, 0, 1),
+        message: vec![0x01, 0x18, 0x7F],
+    };
+    let mut b = rdm.encode();
+    b[12] = 0;
+    assert_eq!(ArtRdm::decode(&b), Ok(rdm));
+}
+
+/// A poll can say who polls, in the last four of its bytes.
+#[test]
+fn a_poll_says_who_asks() {
+    let poll = ArtPoll {
+        flags: 0b10,
+        diag_priority: 0,
+        targets: Some((pa(0, 0, 0), pa(0, 0, 3))),
+    };
+    let b = poll.encode_from(0x7FF0, 0x1234);
+    assert_eq!(b.len(), 22);
+    assert_eq!(b[..18], poll.encode()[..18]);
+    assert_eq!(b[18..], [0x7F, 0xF0, 0x12, 0x34]);
+    assert_eq!(ArtPoll::decode(&b), Ok(poll));
+}
+
+/// A whole RDM request and answer through a gateway, as a controller on the
+/// network makes it: `ArtRdm` leaves the start code off, and it goes back on
+/// before the message is read.
+#[test]
+fn an_rdm_request_through_a_gateway() {
+    use meros_rdm::{CommandClass, Packet as Rdm, RdmUid, ResponseType, packet, pid};
+    let (us, device) = (RdmUid::new(0x7FF0, 1), RdmUid::new(0x4150, 7));
+    let over = |p: &Rdm| {
+        ArtRdm {
+            address: pa(0, 1, 5),
+            message: p.encode()[1..].to_vec(),
+        }
+        .encode()
+    };
+    let read = |b: &[u8]| {
+        let Ok(Packet::Rdm(r)) = classify(b) else {
+            return None;
+        };
+        let mut message = vec![packet::START_CODE];
+        message.extend(r.message);
+        Some((r.address, Rdm::decode(&message).ok()?))
+    };
+    let mut ask = Rdm::request(CommandClass::Get, device, pid::DEVICE_LABEL, vec![]);
+    ask.source = us;
+    ask.transaction = 9;
+    assert_eq!(read(&over(&ask)), Some((pa(0, 1, 5), ask.clone())));
+    // The longest answer there is fits.
+    let answer = ask.reply(device, ResponseType::Ack, vec![b'x'; packet::MAX_PDL]);
+    assert_eq!(read(&over(&answer)), Some((pa(0, 1, 5), answer)));
+}

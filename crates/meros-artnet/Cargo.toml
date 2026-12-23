@@ -12,5 +12,8 @@ publish.workspace      = true
 
 [dependencies]
 
+[dev-dependencies]
+meros-rdm = { path = "../meros-rdm" }
+
 [lints]
 workspace = true
