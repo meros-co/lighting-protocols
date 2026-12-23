@@ -406,6 +406,13 @@ const HYSTERESIS: f32 = 0.1;
 /// input is quiet, whatever its hiss.
 const QUIET: f32 = 0.000_5;
 
+/// An interval this many times the longest recent one is a gap.
+const GAP: f64 = 3.0;
+
+/// A change of the longest interval by this much is a change of what a whole
+/// bit is, well past any change of speed.
+const RESCALED: f64 = 1.5;
+
 /// The parity of the last frames that a source is judged by.
 const JUDGED: u32 = 8;
 
@@ -419,6 +426,7 @@ const RATE_FRAMES: usize = 25;
 ///    clearly past zero, by a share of its own level.
 /// 2. An adaptive threshold: three quarters of the recent longest interval,
 ///    which is a whole bit.
+///    When that changes at a stroke, the bits read before it are dropped.
 /// 3. A short interval is half of a `1` and waits for its pair; a long one is a
 ///    `0`, and also re-aligns the pairing.
 /// 4. The sync word, found at the end of the window, completes a forward frame;
@@ -571,15 +579,34 @@ impl LtcDecoder {
             .copied()
     }
 
+    /// Forget the bits read so far: the next frame is one read whole.
+    fn restart(&mut self) {
+        self.half = false;
+        self.count = 0;
+    }
+
     /// Between two crossings.
     fn interval(&mut self, from: f64, to: f64, out: &mut Vec<Decoded>) {
         let len = to - from;
         self.bit_end = to;
+        let longest = |recent: &[f64]| recent.iter().copied().fold(0.0, f64::max);
+        let before = longest(&self.recent);
+        if before > 0.0 && len > before * GAP {
+            // Silence, not a bit: what follows is measured afresh.
+            self.recent.clear();
+            self.restart();
+            return;
+        }
         self.recent.push(len);
         if self.recent.len() > 32 {
             self.recent.remove(0);
         }
-        let longest = self.recent.iter().copied().fold(0.0, f64::max);
+        let longest = longest(&self.recent);
+        // A whole bit is not what it was taken for, as when the first bits
+        // heard were all ones: those bits were misread.
+        if longest > before * RESCALED || longest < before / RESCALED {
+            self.restart();
+        }
         let threshold = 0.75 * longest;
         if len >= threshold {
             // A whole bit: a zero. A dangling half before it was misaligned.

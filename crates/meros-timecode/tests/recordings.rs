@@ -11,7 +11,7 @@
     clippy::cast_possible_truncation
 )]
 
-use meros_timecode::ltc::{Decoded, Direction, LtcDecoder, LtcEncoder, LtcFrame};
+use meros_timecode::ltc::{Decoded, Direction, LtcDecoder, LtcEncoder, LtcFrame, LtcSender};
 use meros_timecode::{FrameRate, Timecode};
 
 /// What a reader has after a recording: every frame, and the decoder.
@@ -166,4 +166,42 @@ fn inversion_noise_and_a_dropout() {
     let last = got.last().unwrap().frame.timecode(FrameRate::F25).unwrap();
     assert_eq!(last, start.add_frames(49));
     assert_eq!(dec.rate(), Some(FrameRate::F25));
+}
+
+/// A decoder never gives a time that was not sent, least of all first: from
+/// audio that begins on a frame, and from the first frame after a locate. A
+/// clock jammed to it would be wrong.
+#[test]
+fn locking_on_never_gives_a_wrong_time() {
+    for rate in [
+        FrameRate::F24,
+        FrameRate::F25,
+        FrameRate::F2997Df,
+        FrameRate::F30,
+    ] {
+        for k in 0..60 {
+            let start = Timecode::from_frames(k * 7919 + 3, rate);
+            let there = start.add_frames(90_001);
+            let mut sender = LtcSender::new(48_000.0, 0.4);
+            let mut audio = Vec::new();
+            for (from, at) in [(start, 0.0), (there, 1.5)] {
+                for i in 0..6 {
+                    let time = at + i as f64 / rate.fps();
+                    sender.frame(from.add_frames(i), time, &mut audio);
+                }
+            }
+            for sign in [1.0, -1.0] {
+                let heard: Vec<f32> = audio.iter().map(|s| s * sign).collect();
+                let got = LtcDecoder::new(48_000.0).feed(&heard);
+                let sent = |d: &Decoded| {
+                    let tc = d.frame.timecode(rate).unwrap();
+                    (0..6).any(|i| start.add_frames(i) == tc || there.add_frames(i) == tc)
+                };
+                assert!(got.iter().all(sent), "{start}: {got:?}");
+                // Of each six: the one it locks on in, and the last, whose
+                // final edge never comes.
+                assert!(got.len() >= 8, "{start}: {}", got.len());
+            }
+        }
+    }
 }
