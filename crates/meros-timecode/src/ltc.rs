@@ -9,13 +9,17 @@
 //! frame boundary *and* tells which way the tape is running. One flag is the
 //! **polarity correction bit** — bit 27, or bit 59 at 25 fps — set so every
 //! frame holds an even number of zeros; a decoder that finds an odd count has
-//! a corrupted frame and rejects it.
+//! a corrupted frame and rejects it. A generator that never sets it leaves
+//! about half its frames odd: once a source shows that, its odd frames are
+//! read when their time follows the frame before.
 //!
 //! # Biphase mark
 //!
 //! The level changes at every bit boundary, and again mid-bit for a `1`. So a
 //! `0` is one long interval between zero crossings and a `1` is two short ones,
 //! whatever the speed and whichever the polarity.
+
+use std::collections::VecDeque;
 
 use crate::{FrameRate, Timecode};
 
@@ -135,6 +139,12 @@ impl LtcFrame {
         if odd_zeros(b) {
             return None;
         }
+        Self::fields(b)
+    }
+
+    /// The fields, whatever the polarity bit says. `None` if one is not valid
+    /// BCD in range.
+    fn fields(b: &[u8; 80]) -> Option<Self> {
         let get = |at: usize, width: usize| -> u32 {
             (0..width).fold(0, |v, i| v | u32::from(*b.get(at + i).unwrap_or(&0)) << i)
         };
@@ -155,6 +165,24 @@ impl LtcFrame {
             h: digit(get(48, 4), get(56, 2), 23)?,
             user,
         })
+    }
+}
+
+impl LtcFrame {
+    /// Whether this label is the one after `before`, at whatever rate they
+    /// run: the next frame of the same second, or the first of the next.
+    fn follows(self, before: Self) -> bool {
+        let second = |x: Self| (u32::from(x.h) * 60 + u32::from(x.m)) * 60 + u32::from(x.s);
+        if self.drop_frame != before.drop_frame {
+            return false;
+        }
+        if second(self) == second(before) {
+            return self.f == before.f + 1;
+        }
+        let dropped = self.drop_frame && self.s == 0 && !self.m.is_multiple_of(10);
+        second(self) == (second(before) + 1) % 86_400
+            && self.f == if dropped { 2 } else { 0 }
+            && matches!(before.f, 23 | 24 | 29)
     }
 }
 
@@ -320,6 +348,8 @@ pub struct Decoded {
     pub frame: LtcFrame,
     /// Which way the source was running.
     pub direction: Direction,
+    /// The sample at which the frame began, in the order it was heard.
+    pub start: u64,
     /// The sample at which the frame ended.
     pub at: u64,
     /// Samples since the previous frame, if there was one: the source's speed
@@ -365,29 +395,70 @@ impl DecodeHealth {
     }
 }
 
+/// How fast the measured level falls when the signal does, in seconds.
+const LEVEL_FALL: f64 = 0.02;
+
+/// The share of the level a crossing must go past zero to count, so noise
+/// riding on an edge is not more edges.
+const HYSTERESIS: f32 = 0.1;
+
+/// The least a crossing must go past zero to count: -66 dBFS. Below it an
+/// input is quiet, whatever its hiss.
+const QUIET: f32 = 0.000_5;
+
+/// The parity of the last frames that a source is judged by.
+const JUDGED: u32 = 8;
+
+/// Frames whose rate is averaged.
+const RATE_FRAMES: usize = 25;
+
 /// Decodes LTC audio.
 ///
 /// 1. High-pass at 100 Hz, then measure zero-crossing intervals, interpolated
-///    to a fraction of a sample.
+///    to a fraction of a sample. A crossing counts once the signal has gone
+///    clearly past zero, by a share of its own level.
 /// 2. An adaptive threshold: three quarters of the recent longest interval,
 ///    which is a whole bit.
 /// 3. A short interval is half of a `1` and waits for its pair; a long one is a
 ///    `0`, and also re-aligns the pairing.
 /// 4. The sync word, found at the end of the window, completes a forward frame;
 ///    found reversed at its start, a reverse one.
-/// 5. The polarity bit is checked and the frame rejected if it fails.
+/// 5. The polarity bit is checked and the frame rejected if it fails, unless
+///    the source has shown it does not set the bit: then a frame that fails
+///    is read if it follows the one before.
 #[derive(Clone, Debug)]
 pub struct LtcDecoder {
     sample_rate: f64,
     hp: (f32, f32, f32),
     last: f32,
     position: f64,
+    /// Which side of zero the signal is on, once it has gone clearly past.
+    positive: bool,
+    /// Where it last crossed towards the other side.
+    crossed: Option<f64>,
+    level: f32,
+    fall: f32,
     last_crossing: Option<f64>,
     recent: Vec<f64>,
     half: bool,
     window: u128,
     count: u32,
+    /// Where each of the last 80 bits began.
+    starts: VecDeque<f64>,
+    /// Where the bit being read began, and ended.
+    bit_start: f64,
+    bit_end: f64,
     last_frame: Option<u64>,
+    /// The last frame read, and which way it ran.
+    previous: Option<(LtcFrame, Direction)>,
+    /// One bit for each of the last [`JUDGED`] whole frames, newest lowest:
+    /// set if it failed the polarity bit and yet followed the one before.
+    unprotected: u32,
+    /// The last label whole or not, that `unprotected` is judged against.
+    label: Option<LtcFrame>,
+    periods: VecDeque<f64>,
+    /// Frames per labeled second, seen where the frame number wrapped.
+    counted: Option<u8>,
     /// How the decode is going.
     pub health: DecodeHealth,
 }
@@ -400,17 +471,31 @@ impl LtcDecoder {
         let dt = 1.0 / sample_rate;
         #[allow(clippy::cast_possible_truncation)]
         let a = (rc / (rc + dt)) as f32;
+        #[allow(clippy::cast_possible_truncation)]
+        let fall = (-1.0 / (LEVEL_FALL * sample_rate)).exp() as f32;
         Self {
             sample_rate,
             hp: (a, 0.0, 0.0),
             last: 0.0,
             position: 0.0,
+            positive: true,
+            crossed: None,
+            level: 0.0,
+            fall,
             last_crossing: None,
             recent: Vec::new(),
             half: false,
             window: 0,
             count: 0,
+            starts: VecDeque::new(),
+            bit_start: 0.0,
+            bit_end: 0.0,
             last_frame: None,
+            previous: None,
+            unprotected: 0,
+            label: None,
+            periods: VecDeque::new(),
+            counted: None,
             health: DecodeHealth::default(),
         }
     }
@@ -428,12 +513,18 @@ impl LtcDecoder {
             let (a, px, py) = self.hp;
             let y = a * (py + x - px);
             self.hp = (a, x, y);
+            self.level = (self.level * self.fall).max(y.abs());
             if (self.last < 0.0) != (y < 0.0) {
                 // Interpolate where the crossing fell between the two samples.
                 let frac = f64::from(self.last / (self.last - y)).clamp(0.0, 1.0);
-                let at = self.position - 1.0 + frac;
+                self.crossed = Some(self.position - 1.0 + frac);
+            }
+            let past = if self.positive { -y } else { y };
+            if past > (self.level * HYSTERESIS).max(QUIET) {
+                self.positive = !self.positive;
+                let at = self.crossed.unwrap_or(self.position);
                 if let Some(prev) = self.last_crossing {
-                    self.interval(at - prev, &mut out);
+                    self.interval(prev, at, &mut out);
                 }
                 self.last_crossing = Some(at);
                 self.health.crossings += 1;
@@ -444,7 +535,46 @@ impl LtcDecoder {
         out
     }
 
-    fn interval(&mut self, len: f64, out: &mut Vec<Decoded>) {
+    /// The rate the source runs at, once a few frames have arrived: 23.976,
+    /// 24, 25, 29.97 or 30, with its drop flag. LTC does not say it.
+    ///
+    /// The count of frames where the frame number wraps — 23 to 0 is 24 —
+    /// holds however far off speed the source runs; the period then tells
+    /// 23.976 from 24 and 29.97 from 30. Until a wrap has been seen the period
+    /// decides alone. Above 30 fps this is the carried rate.
+    #[must_use]
+    pub fn rate(&self) -> Option<FrameRate> {
+        if self.periods.len() < 4 {
+            return None;
+        }
+        let (frame, _) = self.previous?;
+        #[allow(clippy::cast_precision_loss)]
+        let period = self.periods.iter().sum::<f64>() / self.periods.len() as f64;
+        let fps = self.sample_rate / period;
+        let candidates: &[FrameRate] = match (self.counted, frame.drop_frame) {
+            (Some(24), _) => &[FrameRate::F23976, FrameRate::F24],
+            (Some(25), _) => &[FrameRate::F25],
+            (_, true) => &[FrameRate::F2997Df, FrameRate::F30Df],
+            (Some(30), false) => &[FrameRate::F2997Nd, FrameRate::F30],
+            _ => &[
+                FrameRate::F23976,
+                FrameRate::F24,
+                FrameRate::F25,
+                FrameRate::F2997Nd,
+                FrameRate::F30,
+            ],
+        };
+        let off = |r: &FrameRate| (r.fps() - fps).abs();
+        candidates
+            .iter()
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+            .copied()
+    }
+
+    /// Between two crossings.
+    fn interval(&mut self, from: f64, to: f64, out: &mut Vec<Decoded>) {
+        let len = to - from;
+        self.bit_end = to;
         self.recent.push(len);
         if self.recent.len() > 32 {
             self.recent.remove(0);
@@ -454,23 +584,63 @@ impl LtcDecoder {
         if len >= threshold {
             // A whole bit: a zero. A dangling half before it was misaligned.
             self.half = false;
+            self.bit_start = from;
             self.bit(0, out);
         } else if self.half {
             self.half = false;
             self.bit(1, out);
         } else {
             self.half = true;
+            self.bit_start = from;
+        }
+    }
+
+    /// Read 80 bits as a frame, or `None` if they are not to be trusted.
+    fn read(&mut self, bits: &[u8; 80], direction: Direction) -> Option<LtcFrame> {
+        let frame = LtcFrame::fields(bits)?;
+        let follows = self.label.replace(frame).is_some_and(|p| match direction {
+            Direction::Forward => frame.follows(p),
+            Direction::Reverse => p.follows(frame),
+        });
+        let odd = odd_zeros(bits);
+        self.unprotected =
+            (self.unprotected << 1 | u32::from(odd && follows)) & ((1 << JUDGED) - 1);
+        // One such frame among good ones is a corrupted user bit. Two in a
+        // few is a source that does not set the polarity bit.
+        (!odd || (follows && self.unprotected.count_ones() >= 2)).then_some(frame)
+    }
+
+    /// Learn the rate from a frame.
+    fn measure(&mut self, frame: LtcFrame, direction: Direction, period: Option<f64>) {
+        if let Some(p) = period {
+            self.periods.push_back(p);
+            if self.periods.len() > RATE_FRAMES {
+                self.periods.pop_front();
+            }
+        }
+        if let Some((before, _)) = self.previous.replace((frame, direction)) {
+            let wrapped = match direction {
+                Direction::Forward => (frame.f < before.f).then_some(before.f),
+                Direction::Reverse => (frame.f > before.f).then_some(frame.f),
+            };
+            if let Some(top) = wrapped {
+                self.counted = Some(top + 1);
+            }
         }
     }
 
     fn bit(&mut self, b: u8, out: &mut Vec<Decoded>) {
         self.window = ((self.window << 1) | u128::from(b)) & WINDOW;
         self.count = self.count.saturating_add(1);
+        self.starts.push_back(self.bit_start);
+        if self.starts.len() > 80 {
+            self.starts.pop_front();
+        }
         if self.count < 80 {
             return;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let at = self.position.max(0.0) as u64;
+        let at = self.bit_end.max(0.0).round() as u64;
         let direction = if self.window & 0xFFFF == sync_pattern(false) {
             Direction::Forward
         } else if (self.window >> 64) & 0xFFFF == sync_pattern(true) {
@@ -489,15 +659,19 @@ impl LtcDecoder {
             *slot = u8::from((self.window >> shift) & 1 == 1);
         }
         self.count = 0;
-        match LtcFrame::from_bits(&bits) {
+        match self.read(&bits, direction) {
             Some(frame) => {
                 #[allow(clippy::cast_precision_loss)]
                 let period = self.last_frame.map(|p| at.saturating_sub(p) as f64);
                 self.last_frame = Some(at);
                 self.health.frames += 1;
+                self.measure(frame, direction, period);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let start = self.starts.front().map_or(0, |s| s.max(0.0).round() as u64);
                 out.push(Decoded {
                     frame,
                     direction,
+                    start,
                     at,
                     period,
                 });
@@ -854,5 +1028,87 @@ mod tests {
                 audio.len()
             );
         }
+    }
+
+    /// The frames as a generator writes them that leaves the polarity bit
+    /// alone, or with one bit of one frame flipped.
+    fn raw(tcs: &[Timecode], polarity: bool, flip: Option<(usize, usize)>) -> Vec<f32> {
+        let mut enc = LtcEncoder::new(SR, 0.5);
+        let mut out = Vec::new();
+        for (i, tc) in tcs.iter().enumerate() {
+            let mut bits = LtcFrame::of(*tc).bits(tc.rate);
+            if !polarity {
+                bits[polarity_bit(tc.rate)] = 0;
+            }
+            if let Some((_, bit)) = flip.filter(|(frame, _)| *frame == i) {
+                bits[bit] ^= 1;
+            }
+            encode_raw(&mut enc, &bits, tc.rate, &mut out);
+        }
+        out
+    }
+
+    /// A generator that never sets the polarity bit leaves half its frames
+    /// odd. They are read once that is plain, by each following the last.
+    #[test]
+    fn a_source_without_the_polarity_bit_is_read() {
+        for rate in [
+            FrameRate::F24,
+            FrameRate::F25,
+            FrameRate::F2997Df,
+            FrameRate::F30,
+        ] {
+            let tcs = frames(Timecode::new(10, 9, 58, 0, rate).unwrap(), 100);
+            for reverse in [false, true] {
+                let mut audio = raw(&tcs, false, None);
+                if reverse {
+                    audio.reverse();
+                }
+                let got = LtcDecoder::new(SR).feed(&audio);
+                assert!(got.len() >= 95, "{rate:?}: {} of 100", got.len());
+                let step = if reverse { -1 } else { 1 };
+                let tc = |d: &Decoded| d.frame.timecode(rate).unwrap();
+                assert!(
+                    got[8..]
+                        .windows(2)
+                        .all(|w| tc(&w[0]).add_frames(step) == tc(&w[1])),
+                    "{rate:?}: every frame, in order"
+                );
+            }
+        }
+    }
+
+    /// From a source that does set it, a frame that fails it is still
+    /// refused, wherever the wrong bit is.
+    #[test]
+    fn a_protected_source_stays_protected() {
+        let tcs = frames(Timecode::new(1, 0, 0, 0, FrameRate::F25).unwrap(), 60);
+        for bit in [4, 16, 60] {
+            let mut dec = LtcDecoder::new(SR);
+            let got = dec.feed(&raw(&tcs, true, Some((40, bit))));
+            assert_eq!(dec.health.rejected, 1, "bit {bit}");
+            assert_eq!(got.len(), 58);
+        }
+    }
+
+    /// The hiss of an input with nothing plugged in is no signal, not a bad
+    /// one; LTC well below line level, over the same hiss, is read.
+    #[test]
+    fn hiss_is_not_a_signal() {
+        let mut seed = 1_u32;
+        let mut hiss = |peak: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * 2.0 * peak
+        };
+        let idle: Vec<f32> = (0..48_000).map(|_| hiss(0.000_3)).collect();
+        let mut dec = LtcDecoder::new(SR);
+        assert!(dec.feed(&idle).is_empty());
+        assert!(!dec.health.undecodable(), "{:?}", dec.health);
+        let tcs = frames(Timecode::new(1, 0, 0, 0, FrameRate::F25).unwrap(), 30);
+        let quiet: Vec<f32> = encode(FrameRate::F25, &tcs, SR)
+            .iter()
+            .map(|s| s * 0.02 + hiss(0.000_3))
+            .collect();
+        assert!(LtcDecoder::new(SR).feed(&quiet).len() >= 28);
     }
 }
