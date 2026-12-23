@@ -115,7 +115,7 @@ fn dmx_packets() {
     let mut bad = p.encode();
     bad[17] = 3; // odd ArtDmx length
     bad[16] = 0;
-    assert_eq!(ArtDmx::decode(&bad), Err(PacketError::Invalid));
+    assert_eq!(ArtDmx::decode(&bad).unwrap().slots, p.slots[..3]);
     let mut short = p.encode();
     short.truncate(100);
     assert_eq!(ArtDmx::decode(&short), Err(PacketError::Invalid));
@@ -700,5 +700,24 @@ fn a_request_without_its_padding_is_read() {
     let whole = req.encode();
     for len in [26, 30, 56] {
         assert_eq!(ArtTodRequest::decode(&whole[..len]).as_ref(), Ok(&req));
+    }
+}
+
+/// Lengths a receiver cannot use are still refused.
+#[test]
+fn dmx_lengths_out_of_range_are_refused() {
+    let mut b = ArtDmx {
+        sequence: 1,
+        physical: 0,
+        port: pa(0, 0, 0),
+        start_code: 0,
+        slots: vec![7; 512],
+    }
+    .encode();
+    b.extend([0; 8]);
+    for (len, slots) in [(0_u16, None), (1, Some(1)), (511, Some(511)), (513, None)] {
+        b[16..18].copy_from_slice(&len.to_be_bytes());
+        let got = ArtDmx::decode(&b).ok().map(|p| p.slots.len());
+        assert_eq!(got, slots, "{len}");
     }
 }

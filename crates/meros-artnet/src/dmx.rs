@@ -57,7 +57,8 @@ impl ArtDmx {
         b
     }
 
-    /// Decode either `ArtDmx` or `ArtNzs`.
+    /// Decode either `ArtDmx` or `ArtNzs`. An odd length, which `ArtDmx` is
+    /// not meant to have, is read as it is: the levels are still good.
     ///
     /// # Errors
     /// [`PacketError`]: not Art-Net, another opcode, an old version, or a
@@ -68,12 +69,7 @@ impl ArtDmx {
             check(b, OP_DMX)?;
         }
         let len = usize::from(u16::from_be_bytes([byte(b, 16)?, byte(b, 17)?]));
-        let bad_length = if nzs {
-            !(1..=512).contains(&len)
-        } else {
-            !(2..=512).contains(&len) || len % 2 != 0
-        };
-        if bad_length {
+        if !(1..=512).contains(&len) {
             return Err(PacketError::Invalid);
         }
         let slots = b.get(18..18 + len).ok_or(PacketError::Invalid)?.to_vec();
